@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>משלים סטים</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#d32f2f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="משלים סטים">
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--fg:#1d1d1f;--mut:#6b6b70;--line:#e2e0db;--acc:#d32f2f;--ok:#2e7d32;--okbg:#e8f3e9}
+@media (prefers-color-scheme:dark){:root{--bg:#141416;--card:#202023;--fg:#ececef;--mut:#9a9aa1;--line:#34343a;--ok:#7bc47f;--okbg:#1f3321}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,Arial,sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:10px}
+header h1{font-size:18px;margin:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ib{border:0;background:none;color:var(--fg);font-size:22px;width:40px;height:40px;border-radius:10px}
+main{padding:12px 16px 90px}
+.btn{display:block;width:100%;border:0;border-radius:14px;padding:16px;font:inherit;font-weight:700;font-size:18px;background:var(--acc);color:#fff}
+.btn2{border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:10px;padding:10px 14px;font:inherit}
+.row{display:flex;gap:8px;margin:12px 0}
+.row input{flex:1;min-width:0;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:10px;padding:10px;font:inherit}
+h2{font-size:15px;margin:20px 0 8px;display:flex;align-items:center;gap:8px}
+.mut{color:var(--mut);font-size:13px}
+.list{display:flex;flex-direction:column;gap:8px}
+.item{display:flex;gap:12px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px;text-align:right;width:100%;font:inherit;color:inherit}
+.item img{width:64px;height:64px;object-fit:contain;background:#fff;border-radius:8px;flex:none}
+.item .x{flex:1;min-width:0}.item b{display:block;font-size:15px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:8px}
+.card{position:relative;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:6px;display:flex;flex-direction:column;gap:3px;user-select:none;-webkit-user-select:none}
+.card img{width:100%;aspect-ratio:1;object-fit:contain;background:#fff;border-radius:8px}
+.card .q{position:absolute;top:4px;left:4px;background:var(--acc);color:#fff;font-weight:700;font-size:14px;border-radius:9px;padding:1px 7px}
+.card .t{font-size:11px;line-height:1.2;max-height:2.4em;overflow:hidden}
+.card .s{font-size:10px;color:var(--mut);direction:ltr;text-align:right}
+.card.done{opacity:.55}.card.done .q{background:var(--ok)}
+.sw{display:inline-block;width:14px;height:14px;border-radius:4px;border:1px solid #0003;flex:none}
+progress{width:100%;height:12px;accent-color:var(--ok)}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:4px 0 8px;scrollbar-width:none}
+.chip{flex:none;display:flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:20px;padding:6px 10px;font:inherit;font-size:13px}
+.chip.on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset}
+.toast{position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:16px;right:16px;background:#222;color:#fff;border-radius:12px;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;z-index:9;font-size:15px}
+.toast button{background:none;border:0;color:#ffcc80;font:inherit;font-weight:700}
+.spin{padding:40px 0;text-align:center;color:var(--mut)}
+details{margin-top:24px}summary{color:var(--mut);padding:8px 0}
+.err{background:#fdecea;color:#8a1c1c;border-radius:10px;padding:10px;margin:10px 0}
+img.prev{max-width:100%;max-height:200px;display:block;margin:8px auto;border-radius:10px}
+</style>
+</head>
+<body>
+<header><button class="ib" id="back" aria-label="חזרה" hidden>→</button><h1 id="title">משלים סטים</h1><button class="ib" id="gear" aria-label="הגדרות">⚙</button></header>
+<main id="app"></main>
+<input type="file" id="cam" accept="image/*" capture="environment" hidden>
+<script>
+"use strict";
+const RB = "https://rebrickable.com/api/v3/lego";
+const $ = s => document.querySelector(s);
+const app = $("#app");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d } catch (e) { return d } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch (e) {} }
+};
+let stack = [];
+
+/* ---------- API ---------- */
+async function rb(path) {
+  const key = LS.get("key", "");
+  if (!key) throw new Error("חסר מפתח Rebrickable (⚙ הגדרות)");
+  for (let i = 0; i < 4; i++) {
+    const r = await fetch(path.startsWith("http") ? path : RB + path, { headers: { Authorization: "key " + key } });
+    if (r.status === 429) { await new Promise(res => setTimeout(res, 1200 * (i + 1))); continue }
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error("Rebrickable " + r.status);
+    return r.json();
+  }
+  throw new Error("Rebrickable עמוס, נסה שוב");
+}
+async function rbAll(path) {
+  let out = [], url = path + (path.includes("?") ? "&" : "?") + "page_size=1000";
+  while (url) { const j = await rb(url); if (!j) break; out = out.concat(j.results); url = j.next }
+  return out;
+}
+async function brickognize(file) {
+  const fd = new FormData(); fd.append("query_image", file, file.name || "photo.jpg");
+  const r = await fetch("https://api.brickognize.com/predict/", { method: "POST", body: fd });
+  if (!r.ok) throw new Error("זיהוי נכשל (" + r.status + ")");
+  return (await r.json()).items || [];
+}
+async function shrink(file) { // phone photos are huge, send ~1024px
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 1024 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas"); c.width = bmp.width * k; c.height = bmp.height * k;
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    const b = await new Promise(r => c.toBlob(r, "image/jpeg", .85));
+    return new File([b], "photo.jpg", { type: "image/jpeg" });
+  } catch (e) { return file }
+}
+
+/* ---------- navigation ---------- */
+function go(view, arg, push = true) {
+  if (push) stack.push([view, arg]);
+  $("#back").hidden = stack.length <= 1;
+  window.scrollTo(0, 0);
+  VIEWS[view](arg);
+}
+$("#back").onclick = () => { if (stack.length > 1) { stack.pop(); const [v, a] = stack[stack.length - 1]; go(v, a, false) } };
+$("#gear").onclick = () => go("settings");
+function busy(msg) { app.innerHTML = `<div class="spin">${esc(msg)}…</div>` }
+function fail(e) { app.insertAdjacentHTML("afterbegin", `<div class="err">${esc(e.message || e)}</div>`) }
+const setTitle = t => $("#title").textContent = t;
+
+/* ---------- data ---------- */
+const mySets = () => LS.get("sets", {});          // set_num -> {name,img,year,parts:[...],figs:[...]}
+const found = n => LS.get("found:" + n, {});
+function progress(s, f) {
+  let need = 0, got = 0;
+  for (const it of [...s.figs, ...s.parts]) { need += it.qty; got += Math.min(f[it.k] || 0, it.qty) }
+  return { need, got };
+}
+
+const VIEWS = {
+  home() {
+    setTitle("משלים סטים");
+    const sets = mySets();
+    const rows = Object.entries(sets).sort((a, b) => (b[1].touched || 0) - (a[1].touched || 0)).map(([n, s]) => {
+      const p = progress(s, found(n));
+      return `<button class="item" data-set="${esc(n)}"><img src="${esc(s.img)}" alt=""><div class="x"><b>${esc(s.name)}</b>
+        <span class="mut">${esc(n)} · נמצאו ${p.got}/${p.need}, חסרים ${p.need - p.got}</span><progress max="${p.need}" value="${p.got}"></progress></div></button>`;
+    }).join("");
+    app.innerHTML = `<button class="btn" id="shoot">📷 צלם חלק או דמות</button>
+      <div class="row"><input id="q" placeholder="או הקלד: מספר חלק / מספר סט / שם" enterkeyhint="search"><button class="btn2" id="qs">חפש</button></div>
+      <h2>הסטים שלי</h2><div class="list">${rows || '<div class="mut">עוד אין סטים. צלם חלק כדי להתחיל.</div>'}</div>`;
+    $("#shoot").onclick = () => $("#cam").click();
+    const doSearch = () => { const v = $("#q").value.trim(); if (v) go("search", v) };
+    $("#qs").onclick = doSearch; $("#q").onkeydown = e => { if (e.key === "Enter") doSearch() };
+    app.querySelectorAll("[data-set]").forEach(b => b.onclick = () => go("set", b.dataset.set));
+  },
+
+  async identify(file) {
+    setTitle("זיהוי");
+    const url = URL.createObjectURL(file);
+    busy("מזהה");
+    try {
+      const items = await brickognize(await shrink(file));
+      app.innerHTML = `<img class="prev" src="${url}" alt=""><h2>מה זה?</h2><div class="list">${items.slice(0, 6).map((it, i) =>
+        `<button class="item" data-i="${i}"><img src="${esc(it.img_url)}" alt=""><div class="x"><b>${esc(it.name)}</b>
+        <span class="mut">${esc(it.id)} · ${it.type === "fig" ? "דמות" : it.type === "set" ? "סט" : "חלק"} · ${Math.round((it.score || 0) * 100)}%</span></div></button>`).join("")
+        || '<div class="mut">לא זוהה. נסה צילום קרוב יותר על רקע אחיד.</div>'}</div>
+        <p class="mut">אם אף אחד לא נכון, חזור והקלד את המספר שמוטבע על החלק.</p>`;
+      app.querySelectorAll("[data-i]").forEach(b => b.onclick = () => go("bl", items[+b.dataset.i]));
+    } catch (e) { app.innerHTML = ""; fail(e) }
+  },
+
+  async bl(it) { // Brickognize item (BrickLink ids) -> Rebrickable
+    busy("מחפש");
+    try {
+      if (it.type === "set") return go("pickset", { sets: [await rb(`/sets/${encodeURIComponent(it.id.includes("-") ? it.id : it.id + "-1")}/`)].filter(Boolean), title: it.name });
+      if (it.type === "fig") {
+        let r = await rb(`/minifigs/?search=${encodeURIComponent(it.id)}`);
+        const nm = it.name.split(/ - |,|\(/)[0].trim();
+        if (!r || !r.count) r = await rb(`/minifigs/?search=${encodeURIComponent(nm)}&page_size=100`);
+        if (!r || !r.count) r = await rb(`/minifigs/?search=${encodeURIComponent(nm.split(" ").slice(0, 2).join(" "))}&page_size=100`);
+        return go("figs", { list: r ? r.results : [], title: it.name });
+      }
+      const r = await rb(`/parts/?bricklink_id=${encodeURIComponent(it.id)}`);
+      const p = r && r.results[0] || await rb(`/parts/${encodeURIComponent(it.id)}/`);
+      if (!p) throw new Error("החלק לא נמצא במאגר");
+      go("colors", p);
+    } catch (e) { app.innerHTML = ""; fail(e) }
+  },
+
+  async search(q) {
+    setTitle("חיפוש: " + q);
+    busy("מחפש");
+    try {
+      const id = encodeURIComponent(q);
+      const [set, part, parts, figs, sets] = await Promise.all([
+        /^\d{3,7}(-\d+)?$/.test(q) ? rb(`/sets/${q.includes("-") ? id : id + "-1"}/`) : null,
+        rb(`/parts/${id}/`),
+        rb(`/parts/?search=${id}&page_size=20`),
+        rb(`/minifigs/?search=${id}&page_size=20`),
+        rb(`/sets/?search=${id}&page_size=20`)]);
+      const P = part ? [part] : (parts ? parts.results : []), F = figs ? figs.results : [], S = set ? [set] : (sets ? sets.results : []);
+      const it = (k, i, img, name, sub) => `<button class="item" data-k="${k}" data-i="${i}"><img src="${esc(img)}" alt=""><div class="x"><b>${esc(name)}</b><span class="mut">${esc(sub)}</span></div></button>`;
+      app.innerHTML =
+        (S.length ? `<h2>סטים</h2><div class="list">${S.map((s, i) => it("s", i, s.set_img_url, s.name, `${s.set_num} · ${s.year} · ${s.num_parts} חלקים`)).join("")}</div>` : "") +
+        (F.length ? `<h2>דמויות</h2><div class="list">${F.map((f, i) => it("f", i, f.set_img_url, f.name, f.set_num)).join("")}</div>` : "") +
+        (P.length ? `<h2>חלקים</h2><div class="list">${P.map((p, i) => it("p", i, p.part_img_url, p.name, p.part_num)).join("")}</div>` : "") ||
+        '<div class="mut">לא נמצא כלום.</div>';
+      app.querySelectorAll("[data-k]").forEach(b => b.onclick = () => {
+        const i = +b.dataset.i, k = b.dataset.k;
+        if (k === "s") go("set", S[i].set_num); else if (k === "f") go("figsets", F[i]); else go("colors", P[i]);
+      });
+    } catch (e) { app.innerHTML = ""; fail(e) }
+  },
+
+  async colors(p) {
+    setTitle(p.name);
+    busy("טוען צבעים");
+    try {
+      const cs = (await rbAll(`/parts/${encodeURIComponent(p.part_num)}/colors/`)).sort((a, b) => b.num_sets - a.num_sets);
+      const rgb = await colorTable();
+      app.innerHTML = `<h2>באיזה צבע החלק שלך?</h2><div class="list">${cs.map((c, i) =>
+        `<button class="item" data-i="${i}"><img src="${esc(c.part_img_url || p.part_img_url)}" alt=""><div class="x"><b><span class="sw" style="background:#${rgb[c.color_id] || "ccc"}"></span> ${esc(c.color_name)}</b>
+        <span class="mut">${c.num_sets} סטים</span></div></button>`).join("")}</div>`;
+      app.querySelectorAll("[data-i]").forEach(b => b.onclick = async () => {
+        const c = cs[+b.dataset.i]; busy("טוען סטים");
+        try {
+          const sets = await rbAll(`/parts/${encodeURIComponent(p.part_num)}/colors/${c.color_id}/sets/`);
+          go("pickset", { sets, title: `${p.name} · ${c.color_name}` });
+        } catch (e) { fail(e) }
+      });
+    } catch (e) { app.innerHTML = ""; fail(e) }
+  },
+
+  figs({ list, title }) {
+    setTitle(title);
+    app.innerHTML = `<h2>איזו דמות?</h2><div class="list">${list.map((f, i) =>
+      `<button class="item" data-i="${i}"><img src="${esc(f.set_img_url)}" alt=""><div class="x"><b>${esc(f.name)}</b><span class="mut">${esc(f.set_num)}</span></div></button>`).join("")
+      || '<div class="mut">הדמות לא נמצאה. נסה חיפוש לפי שם.</div>'}</div>`;
+    app.querySelectorAll("[data-i]").forEach(b => b.onclick = () => go("figsets", list[+b.dataset.i]));
+  },
+
+  async figsets(f) {
+    busy("טוען סטים");
+    try { go("pickset", { sets: await rbAll(`/minifigs/${encodeURIComponent(f.set_num)}/sets/`), title: f.name }) }
+    catch (e) { app.innerHTML = ""; fail(e) }
+  },
+
+  pickset({ sets, title }) {
+    setTitle(title);
+    sets = sets.filter(s => s && s.set_num).sort((a, b) => b.year - a.year);
+    app.innerHTML = `<h2>מופיע ב-${sets.length} סטים. בחר סט להשלמה:</h2><div class="list">${sets.map((s, i) =>
+      `<button class="item" data-i="${i}"><img src="${esc(s.set_img_url)}" alt=""><div class="x"><b>${esc(s.name)}</b>
+      <span class="mut">${esc(s.set_num)} · ${s.year} · ${s.num_parts} חלקים</span></div></button>`).join("")}</div>`;
+    app.querySelectorAll("[data-i]").forEach(b => b.onclick = () => go("set", sets[+b.dataset.i].set_num));
+  },
+
+  async set(num) {
+    let s = mySets()[num];
+    if (!s) {
+      busy("טוען את רשימת החלקים");
+      try { s = await loadSet(num) } catch (e) { app.innerHTML = ""; return fail(e) }
+    }
+    renderSet(num, s);
+  },
+
+  settings() {
+    setTitle("הגדרות");
+    app.innerHTML = `<h2>מפתח Rebrickable</h2><div class="row"><input id="k" value="${esc(LS.get("key", ""))}" autocomplete="off" dir="ltr"><button class="btn2" id="ks">שמור</button></div>
+      <p class="mut">נשמר רק בטלפון הזה.</p>
+      <h2>גיבוי</h2><div class="row"><button class="btn2" id="ex">ייצוא סימונים</button><button class="btn2" id="im">ייבוא</button></div>
+      <p class="mut">ייצוא מעתיק את כל הסטים והסימונים, ואפשר להדביק במכשיר אחר.</p>`;
+    $("#ks").onclick = () => { LS.set("key", $("#k").value.trim()); go("home") };
+    $("#ex").onclick = () => {
+      const d = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k !== "key") d[k] = localStorage.getItem(k) }
+      navigator.clipboard.writeText(JSON.stringify(d)).then(() => toast("הועתק"));
+    };
+    $("#im").onclick = async () => {
+      try { const d = JSON.parse(await navigator.clipboard.readText()); for (const k in d) localStorage.setItem(k, d[k]); toast("יובא"); }
+      catch (e) { toast("אין גיבוי תקין בלוח") }
+    };
+  }
+};
+
+async function colorTable() {
+  let t = LS.get("colors", null);
+  if (!t) { t = {}; for (const c of await rbAll("/colors/")) t[c.id] = c.rgb; LS.set("colors", t) }
+  return t;
+}
+
+async function loadSet(num) {
+  if (!num.includes("-")) num += "-1";
+  const [info, parts, figs] = await Promise.all([rb(`/sets/${encodeURIComponent(num)}/`),
+    rbAll(`/sets/${encodeURIComponent(num)}/parts/?inc_minifig_parts=0`), rbAll(`/sets/${encodeURIComponent(num)}/minifigs/`)]);
+  if (!info) throw new Error("הסט לא נמצא: " + num);
+  const map = {};
+  for (const p of parts) {
+    if (p.is_spare) continue;
+    const k = p.part.part_num + "|" + p.color.id;
+    if (map[k]) { map[k].qty += p.quantity; continue }
+    map[k] = { k, qty: p.quantity, img: p.part.part_img_url || "", name: p.part.name, num: p.part.part_num,
+      color: p.color.name, rgb: p.color.rgb, cat: p.part.part_cat_id };
+  }
+  const s = { name: info.name, img: info.set_img_url, year: info.year, num: info.set_num,
+    parts: Object.values(map).sort((a, b) => a.color.localeCompare(b.color) || a.cat - b.cat || a.name.localeCompare(b.name)),
+    figs: figs.map(f => ({ k: "fig:" + f.set_num, qty: f.quantity, img: f.set_img_url, name: f.set_name, num: f.set_num, color: "דמויות", rgb: "ffcc00" })),
+    touched: Date.now() };
+  const all = mySets(); all[info.set_num] = s; LS.set("sets", all);
+  // pre-cache every image now (service worker stores them) so the set works offline at the Lego table
+  const urls = [s.img, ...s.parts.map(p => p.img), ...s.figs.map(p => p.img)].filter(Boolean);
+  (async () => { for (let i = 0; i < urls.length; i += 8)
+    await Promise.all(urls.slice(i, i + 8).map(u => fetch(u, { mode: "no-cors" }).catch(() => {}))) })();
+  return s;
+}
+
+function renderSet(num, s) {
+  setTitle(s.name);
+  const all = mySets(); if (all[num]) { all[num].touched = Date.now(); LS.set("sets", all) }
+  const items = [...s.figs, ...s.parts];
+  let f = found(num), filter = null, showDone = false;
+  const save = () => LS.set("found:" + num, f);
+  const draw = () => {
+    const p = progress(s, f);
+    const groups = {};
+    for (const it of items) (groups[it.color] = groups[it.color] || { rgb: it.rgb, list: [] }).list.push(it);
+    const left = it => it.qty - Math.min(f[it.k] || 0, it.qty);
+    const chips = Object.entries(groups).map(([c, g]) => {
+      const n = g.list.reduce((a, it) => a + left(it), 0);
+      return n ? `<button class="chip ${filter === c ? "on" : ""}" data-c="${esc(c)}"><span class="sw" style="background:#${g.rgb}"></span>${esc(c)} ${n}</button>` : "";
+    }).join("");
+    const card = it => {
+      const l = left(it);
+      return `<div class="card ${l ? "" : "done"}" data-k="${esc(it.k)}"><span class="q">${l ? "×" + l : "✓"}</span>
+        <img loading="lazy" src="${esc(it.img)}" alt=""><div class="t">${esc(it.name)}</div><div class="s">${esc(it.num)}</div></div>`;
+    };
+    const sections = Object.entries(groups).filter(([c]) => !filter || c === filter).map(([c, g]) => {
+      const open = g.list.filter(it => left(it));
+      return open.length ? `<h2><span class="sw" style="background:#${g.rgb}"></span>${esc(c)} <span class="mut">${open.reduce((a, it) => a + left(it), 0)}</span></h2>
+        <div class="grid">${open.map(card).join("")}</div>` : "";
+    }).join("");
+    const doneList = items.filter(it => !left(it));
+    app.innerHTML = `<div class="item" style="cursor:default"><img src="${esc(s.img)}" alt=""><div class="x"><b>${esc(num)}</b>
+      <span class="mut">נמצאו ${p.got} מתוך ${p.need}, חסרים ${p.need - p.got}</span><progress max="${p.need}" value="${p.got}"></progress></div></div>
+      <p class="mut">לחיצה על חלק = מצאתי אחד. כשנמצאו כולם הוא יורד מהרשימה.</p>
+      <div class="chips"><button class="chip ${filter ? "" : "on"}" data-c="">הכול</button>${chips}</div>
+      ${sections || '<div class="spin">🎉 הסט הושלם!</div>'}
+      <details ${showDone ? "open" : ""}><summary>נמצאו (${doneList.length}), לחיצה מחזירה לרשימה</summary><div class="grid">${doneList.map(card).join("")}</div></details>
+      <div class="row" style="margin-top:24px"><button class="btn2" id="miss">העתק רשימת חסרים</button><button class="btn2" id="del">הסר סט</button></div>`;
+    app.querySelectorAll(".chip").forEach(b => b.onclick = () => { filter = b.dataset.c || null; draw() });
+    app.querySelectorAll(".card").forEach(c => c.onclick = () => {
+      const it = items.find(x => x.k === c.dataset.k); const prev = f[it.k] || 0;
+      if (prev >= it.qty) { f[it.k] = 0; showDone = true; toast(`${it.name} חזר לרשימה`) }
+      else { f[it.k] = prev + 1; showDone = false; toast(`נמצא: ${it.name} (${f[it.k]}/${it.qty})`, () => { f[it.k] = prev; save(); draw() }) }
+      save(); const y = window.scrollY; draw(); window.scrollTo(0, y);
+    });
+    $("#miss").onclick = () => {
+      const L = items.filter(left).map(it => `${left(it)} x ${it.num} ${it.color} - ${it.name}`);
+      navigator.clipboard.writeText(`${num} ${s.name}\nחסרים:\n` + L.join("\n")).then(() => toast(`הועתקו ${L.length} שורות`));
+    };
+    $("#del").onclick = () => {
+      if (!confirm("להסיר את הסט ואת כל הסימונים שלו?")) return;
+      const a = mySets(); delete a[num]; LS.set("sets", a); try { localStorage.removeItem("found:" + num) } catch (e) {}
+      stack = [["home"]]; go("home", null, false);
+    };
+  };
+  draw();
+}
+
+let tt;
+function toast(msg, undo) {
+  document.querySelectorAll(".toast").forEach(t => t.remove());
+  const t = document.createElement("div"); t.className = "toast";
+  t.innerHTML = `<span>${esc(msg)}</span>${undo ? "<button>ביטול</button>" : ""}`;
+  if (undo) t.querySelector("button").onclick = () => { undo(); t.remove() };
+  document.body.appendChild(t); clearTimeout(tt); tt = setTimeout(() => t.remove(), 3500);
+}
+
+$("#cam").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) go("identify", f) };
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+go("home");
+if (!LS.get("key", "")) go("settings");
+</script>
+</body>
+</html>
