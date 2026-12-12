@@ -60,6 +60,7 @@ img.prev{max-width:100%;max-height:200px;display:block;margin:8px auto;border-ra
 <header><button class="ib" id="back" aria-label="חזרה" hidden>→</button><h1 id="title">משלים סטים</h1><button class="ib" id="gear" aria-label="הגדרות">⚙</button></header>
 <main id="app"></main>
 <input type="file" id="cam" accept="image/*" capture="environment" hidden>
+<input type="file" id="cam2" accept="image/*" capture="environment" hidden>
 <script>
 "use strict";
 const RB = "https://rebrickable.com/api/v3/lego";
@@ -140,9 +141,11 @@ const VIEWS = {
         <span class="mut">${esc(n)} · נמצאו ${p.got}/${p.need}, חסרים ${p.need - p.got}</span><progress max="${p.need}" value="${p.got}"></progress></div></button>`;
     }).join("");
     app.innerHTML = `<button class="btn" id="shoot">📷 צלם חלק או דמות</button>
+      <button class="btn" id="pile" style="margin-top:8px;background:#1565c0">🧩 סרוק ערימה: הרבה חלקים בתמונה אחת</button>
       <div class="row"><input id="q" placeholder="או הקלד: מספר חלק / מספר סט / שם" enterkeyhint="search"><button class="btn2" id="qs">חפש</button></div>
       <h2>הסטים שלי</h2><div class="list">${rows || '<div class="mut">עוד אין סטים. צלם חלק כדי להתחיל.</div>'}</div>`;
     $("#shoot").onclick = () => $("#cam").click();
+    $("#pile").onclick = () => $("#cam2").click();
     const doSearch = () => { const v = $("#q").value.trim(); if (v) go("search", v) };
     $("#qs").onclick = doSearch; $("#q").onkeydown = e => { if (e.key === "Enter") doSearch() };
     app.querySelectorAll("[data-set]").forEach(b => b.onclick = () => go("set", b.dataset.set));
@@ -348,6 +351,86 @@ const VIEWS = {
     next();
   },
 
+  async pile(file) {
+    setTitle("סריקת ערימה");
+    busy("מאתר חלקים בתמונה");
+    let bmp;
+    try { bmp = await createImageBitmap(file) } catch (e) { app.innerHTML = ""; return fail("לא הצלחתי לקרוא את התמונה") }
+    const boxes = segment(bmp);
+    const url = URL.createObjectURL(file);
+    const off = new Set();
+    const draw = () => {
+      app.innerHTML = `<p class="mut">מצאתי ${boxes.length} חלקים. הקשה על ריבוע מוציאה אותו (למשל צל או לכלוך). מומלץ לפזר את החלקים על משטח אחיד, בלי שייגעו זה בזה.</p>
+        <div style="position:relative;line-height:0"><img src="${url}" style="width:100%;border-radius:10px" alt="">
+        ${boxes.map((b, i) => `<div data-b="${i}" style="position:absolute;left:${b.x * 100}%;top:${b.y * 100}%;width:${b.w * 100}%;height:${b.h * 100}%;border:2px solid ${off.has(i) ? "#9e9e9e" : "#ffcc00"};border-radius:6px;box-shadow:0 0 0 1px #000a;${off.has(i) ? "opacity:.4;" : ""}">
+          <span style="position:absolute;top:-2px;right:-2px;background:#ffcc00;color:#000;font:700 11px/1 system-ui;padding:2px 4px;border-radius:4px">${i + 1}</span></div>`).join("")}</div>
+        <button class="btn" id="go" style="margin-top:12px">🔎 זהה ${boxes.length - off.size} חלקים ומצא סטים</button>`;
+      app.querySelectorAll("[data-b]").forEach(d => d.onclick = () => { const i = +d.dataset.b; off.has(i) ? off.delete(i) : off.add(i); draw() });
+      $("#go").onclick = () => go("pileResult", { bmp, boxes: boxes.filter((_, i) => !off.has(i)) });
+    };
+    if (!boxes.length) { app.innerHTML = ""; return fail("לא זוהו חלקים. צלם מלמעלה, על רקע אחיד, כשהחלקים מפוזרים.") }
+    draw();
+  },
+
+  async pileResult({ bmp, boxes }) {
+    setTitle("תוצאות סריקה");
+    const rgbT = await colorTable().catch(() => ({}));
+    const found = [];
+    for (let i = 0; i < boxes.length; i++) {
+      busy(`מזהה חלק ${i + 1} מתוך ${boxes.length}`);
+      const b = boxes[i];
+      try {
+        const crop = await cropBox(bmp, b);
+        const it = (await brickognize(crop.file))[0];
+        if (!it || (it.score || 0) < .35) { found.push({ i, crop: crop.url, fail: true }); continue }
+        const r = { i, crop: crop.url, bl: it, rgb: b.rgb, on: true, sets: [] };
+        if (it.type === "fig") {
+          const nm = it.name.split(/ - |,|\(/)[0].trim();
+          const f = await rb(`/minifigs/?search=${encodeURIComponent(nm)}&page_size=5`);
+          const fig = f && f.results[0];
+          if (fig) { r.name = fig.name; r.key = "fig:" + fig.set_num; r.sets = (await rbAll(`/minifigs/${encodeURIComponent(fig.set_num)}/sets/`)).map(s => s.set_num); r.img = fig.set_img_url }
+        } else if (it.type === "part") {
+          const pr = await rb(`/parts/?bricklink_id=${encodeURIComponent(it.id)}`);
+          const p = pr && pr.results[0] || await rb(`/parts/${encodeURIComponent(it.id)}/`);
+          if (p) {
+            const cs = await rbAll(`/parts/${encodeURIComponent(p.part_num)}/colors/`);
+            const ranked = cs.map(c => ({ c, d: cdist(rgbT[c.color_id] || "888888", b.rgb) })).sort((x, y) => x.d - y.d);
+            const pick = ranked.filter(x => x.d <= ranked[0].d * 1.3 + 8).slice(0, 2);   // nearest 1-2 colors
+            r.name = p.name; r.img = pick[0] && pick[0].c.part_img_url || p.part_img_url; r.colorName = pick.map(x => x.c.color_name).join(" / ");
+            r.keys = pick.map(x => p.part_num + "|" + x.c.color_id); r.key = r.keys[0];
+            for (const x of pick) r.sets.push(...(await rbAll(`/parts/${encodeURIComponent(p.part_num)}/colors/${x.c.color_id}/sets/`)).map(s => s.set_num));
+            r.sets = [...new Set(r.sets)];
+          }
+        }
+        if (!r.name) { found.push({ i, crop: crop.url, fail: true }); continue }
+        found.push(r);
+      } catch (e) { found.push({ i, crop: "", fail: true, err: e.message }) }
+    }
+    const setInfo = {};
+    const render = async () => {
+      const act = found.filter(r => !r.fail && r.on);
+      const tally = {};
+      for (const r of act) for (const s of r.sets) (tally[s] = tally[s] || []).push(r);
+      const ranked = Object.entries(tally).filter(([, rs]) => rs.length >= 2 || act.length === 1).sort((a, b) => b[1].length - a[1].length).slice(0, 12);
+      const need = ranked.map(([s]) => s).filter(s => !setInfo[s]);
+      for (let i = 0; i < need.length; i += 6) await Promise.all(need.slice(i, i + 6).map(async s => setInfo[s] = await rb(`/sets/${encodeURIComponent(s)}/`).catch(() => null)));
+      const sure = ([s, rs]) => rs.some(r => r.sets.length === 1) || (rs.length >= 3 && ranked.filter(([, o]) => o.length === rs.length).length === 1);
+      app.innerHTML = `<h2>סטים שנמצאו בערימה</h2>${ranked.length ? `<div class="list">${ranked.map(([s, rs]) => { const x = setInfo[s] || {}; const ok = sure([s, rs]);
+          return `<button class="item" data-s="${esc(s)}" style="${ok ? "border-color:var(--ok);background:var(--okbg)" : ""}"><img src="${esc(x.set_img_url || "")}" alt=""><div class="x"><b>${ok ? "✅ " : ""}${esc(x.name || s)}</b>
+          <span class="mut">${esc(s)} · ${x.year || ""} · ${rs.length} מתוך ${act.length} החלקים שצילמת · ${ok ? "ודאי" : "סביר"}</span></div></button>` }).join("")}</div>
+          <p class="mut">✅ ודאי = יש בערימה חלק שקיים רק בסט הזה, או 3+ חלקים שמתאימים רק לו. בחירה בסט פותחת אותו ומסמנת את החלקים שצילמת כנמצאו.</p>`
+        : '<div class="mut">אין סט שמשותף ל-2 חלקים או יותר. נסה ערימה עם חלקים מיוחדים יותר, או צלם חלק בודד.</div>'}
+        <h2>החלקים שזוהו (הקשה מוציאה זיהוי שגוי)</h2><div class="grid">${found.map((r, i) => r.fail
+          ? `<div class="card done"><img src="${esc(r.crop)}" alt=""><div class="t">לא זוהה</div></div>`
+          : `<div class="card ${r.on ? "" : "done"}" data-r="${i}"><img src="${esc(r.crop)}" alt=""><div class="t">${esc(r.name)}</div><div class="s">${esc(r.colorName || "דמות")} · ${r.sets.length} סטים</div></div>`).join("")}</div>`;
+      app.querySelectorAll("[data-r]").forEach(c => c.onclick = () => { const r = found[+c.dataset.r]; r.on = !r.on; render() });
+      app.querySelectorAll("[data-s]").forEach(b => b.onclick = () => {
+        const s = b.dataset.s; PREMARK = { set: s, keys: tally[s].flatMap(r => r.keys || [r.key]) }; go("set", s);
+      });
+    };
+    busy("מחשב סטים"); await render();
+  },
+
   async set(num) {
     let s = mySets()[num];
     if (!s) {
@@ -376,6 +459,58 @@ const VIEWS = {
 };
 
 let NARROW = null; // candidate sets waiting for a second photo
+let PREMARK = null; // {set, keys}: parts seen in a pile scan, marked found when the set opens
+const cdist = (h1, h2) => { const a = parseInt(h1, 16), b = parseInt(h2, 16);
+  return Math.hypot((a >> 16) - (b >> 16), ((a >> 8) & 255) - ((b >> 8) & 255), (a & 255) - (b & 255)) };
+
+// Find separate objects on a plain background. Returns boxes in 0..1 coords + mean color (hex).
+function segment(bmp) {
+  const W = 320, k = W / Math.max(bmp.width, bmp.height), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(bmp, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data;
+  // background = median of border pixels
+  const border = [];
+  for (let x = 0; x < w; x += 2) border.push(x * 4, ((h - 1) * w + x) * 4);
+  for (let y = 0; y < h; y += 2) border.push(y * w * 4, (y * w + w - 1) * 4);
+  const med = ch => border.map(i => d[i + ch]).sort((a, b) => a - b)[border.length >> 1];
+  const bg = [med(0), med(1), med(2)];
+  const dist = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) dist[i] = Math.hypot(d[i * 4] - bg[0], d[i * 4 + 1] - bg[1], d[i * 4 + 2] - bg[2]);
+  const thr = 45;
+  const mask = new Uint8Array(w * h);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { // 3x3 dilation to join parts with holes
+    let on = 0; for (let dy = -1; dy <= 1 && !on; dy++) for (let dx = -1; dx <= 1; dx++) if (dist[(y + dy) * w + x + dx] > thr) { on = 1; break }
+    mask[y * w + x] = on;
+  }
+  const seen = new Uint8Array(w * h), boxes = [];
+  for (let s = 0; s < w * h; s++) {
+    if (!mask[s] || seen[s]) continue;
+    let x0 = w, y0 = h, x1 = 0, y1 = 0, n = 0, r = 0, gg = 0, b = 0; const st = [s]; seen[s] = 1;
+    while (st.length) {
+      const p = st.pop(), x = p % w, y = (p / w) | 0; n++;
+      if (dist[p] > thr) { r += d[p * 4]; gg += d[p * 4 + 1]; b += d[p * 4 + 2] }
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (const q of [p - 1, p + 1, p - w, p + w]) if (q >= 0 && q < w * h && mask[q] && !seen[q]) { seen[q] = 1; st.push(q) }
+    }
+    if (n < w * h * .0015 || n > w * h * .45) continue;
+    const m = Math.max(1, n), hex = [r, gg, b].map(v => Math.round(v / m).toString(16).padStart(2, "0")).join("");
+    const pad = 3;
+    x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(w - 1, x1 + pad); y1 = Math.min(h - 1, y1 + pad);
+    boxes.push({ x: x0 / w, y: y0 / h, w: (x1 - x0 + 1) / w, h: (y1 - y0 + 1) / h, n, rgb: hex });
+  }
+  return boxes.sort((a, b) => b.n - a.n).slice(0, 24).sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+async function cropBox(bmp, b) {
+  const sx = b.x * bmp.width, sy = b.y * bmp.height, sw = b.w * bmp.width, sh = b.h * bmp.height;
+  const side = Math.max(sw, sh) * 1.15, k = Math.min(1, 640 / side);
+  const c = document.createElement("canvas"); c.width = c.height = Math.round(side * k);
+  const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(bmp, sx, sy, sw, sh, (c.width - sw * k) / 2, (c.height - sh * k) / 2, sw * k, sh * k);
+  const blob = await new Promise(r => c.toBlob(r, "image/jpeg", .9));
+  return { file: new File([blob], "crop.jpg", { type: "image/jpeg" }), url: URL.createObjectURL(blob) };
+}
 // 0..1: how easy a part is to spot in a pile (minifigs, big, printed, distinctive shapes)
 function easyToSpot(p) {
   if (p.fig) return 1;
@@ -427,6 +562,11 @@ function renderSet(num, s) {
   const items = [...s.figs, ...s.parts];
   let f = found(num), filter = null, showDone = false;
   const save = () => LS.set("found:" + num, f);
+  if (PREMARK && PREMARK.set === num) { // parts seen in the pile scan count as found (at least 1)
+    let n = 0;
+    for (const k of PREMARK.keys) { const it = items.find(x => x.k === k); if (it && !(f[k] > 0)) { f[k] = 1; n++ } }
+    PREMARK = null; save(); if (n) setTimeout(() => toast(`סומנו ${n} חלקים מהסריקה כנמצאו`), 300);
+  }
   const draw = () => {
     const p = progress(s, f);
     const groups = {};
@@ -519,6 +659,7 @@ function toast(msg, undo) {
 }
 
 $("#cam").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) go("identify", f) };
+$("#cam2").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) go("pile", f) };
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 go("home");
 if (!LS.get("key", "")) go("settings");
