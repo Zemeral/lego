@@ -44,6 +44,10 @@ progress{width:100%;height:12px;accent-color:var(--ok)}
 .chips{display:flex;gap:6px;overflow-x:auto;padding:4px 0 8px;scrollbar-width:none}
 .chip{flex:none;display:flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:20px;padding:6px 10px;font:inherit;font-size:13px}
 .chip.on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset}
+.chips.wrap{flex-wrap:wrap;overflow:visible}
+.chip.sure{border-color:var(--ok);background:var(--okbg);font-weight:700}
+.ai{border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin:10px 0;background:var(--card)}
+.ai .item{border:0;padding:0;background:none}
 .toast{position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:16px;right:16px;background:#222;color:#fff;border-radius:12px;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;z-index:9;font-size:15px}
 .toast button{background:none;border:0;color:#ffcc80;font:inherit;font-weight:700}
 .spin{padding:40px 0;text-align:center;color:var(--mut)}
@@ -100,6 +104,122 @@ async function brickognize(file) {
   if (!r.ok) throw new Error("זיהוי נכשל (" + r.status + ")");
   return (await r.json()).items || [];
 }
+/* ---------- Gemini (free Google AI Studio key): understands the whole photo, Rebrickable verifies ---------- */
+const GEM = "https://generativelanguage.googleapis.com/v1beta/";
+const GEM_PROMPT = `You are a LEGO identification expert. The photo shows LEGO: a single part, a minifigure (possibly assembled from parts of DIFFERENT sets), or several pieces.
+List every distinct, set-identifying component separately. For a minifigure list head, headgear (hair/helmet/hat), torso, legs and each accessory (wings, weapons, capes...). If the minifigure looks like one complete official figure, ALSO add one item of kind "minifig".
+For loose pieces list each notable piece. Skip plain generic bricks unless nothing else is there. Max 8 items.
+For each item return:
+kind: one of minifig, head, headgear, torso, legs, accessory, part
+name: catalog-style English name as on Rebrickable/BrickLink (e.g. "Minifig Torso Ninjago Gi with Gold Belt print", "Dragon Wing 9 x 6 with Marbled Red Pattern")
+search: 2-4 English keywords that would find it in the Rebrickable parts search (shape words, not colors)
+part_num: design number only if you are confident, else ""
+color: official LEGO color name of the main color (e.g. "Trans-Red", "Lime", "Pearl Gold")
+theme: LEGO theme
+fig_name: character name if it belongs to a known minifigure, else ""
+sets: up to 5 set numbers you believe include it
+Also "summary": one short sentence IN HEBREW describing what the photo shows (e.g. that it is mixed from several sets).
+Return only JSON: {"summary": "...", "items": [...]}`;
+async function gemFetch(path, body) {
+  const r = await fetch(GEM + path, { method: body ? "POST" : "GET", headers: { "x-goog-api-key": LS.get("gkey", ""), "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 400 || r.status === 401 || r.status === 403) throw new Error("מפתח Gemini לא תקין (⚙ הגדרות)");
+  if (r.status === 429) throw new Error("המכסה החינמית של Gemini מלאה כרגע. נסה שוב בעוד דקה");
+  if (!r.ok) { const e = new Error("Gemini " + r.status); e.status = r.status; throw e }
+  return r.json();
+}
+async function gemModel() {   // newest stable "flash" model this key can use (names change over time)
+  let m = LS.get("gmodel", ""); if (m) return m;
+  try {
+    const j = await gemFetch("models?pageSize=200");
+    const ok = (j.models || []).filter(x => (x.supportedGenerationMethods || []).includes("generateContent")).map(x => x.name.replace("models/", ""))
+      .filter(n => /^gemini-[\d.]+-flash$/.test(n));
+    ok.sort((a, b) => parseFloat(b.slice(7)) - parseFloat(a.slice(7)));
+    m = ok[0] || "gemini-2.5-flash";
+  } catch (e) { if (/מפתח/.test(e.message)) throw e; m = "gemini-2.5-flash" }
+  LS.set("gmodel", m); return m;
+}
+async function b64(file) {
+  const u = new Uint8Array(await file.arrayBuffer()); let s = "";
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+async function geminiAnalyze(file) {
+  const body = { contents: [{ parts: [{ inline_data: { mime_type: "image/jpeg", data: await b64(file) } }, { text: GEM_PROMPT }] }],
+    generationConfig: { responseMimeType: "application/json", temperature: 0.2 } };
+  let j;
+  try { j = await gemFetch(`models/${await gemModel()}:generateContent`, body) }
+  catch (e) { if (e.status !== 404) throw e; LS.set("gmodel", "gemini-2.5-flash"); j = await gemFetch("models/gemini-2.5-flash:generateContent", body) }
+  const txt = ((j.candidates || [])[0] || {}).content?.parts?.map(p => p.text || "").join("") || "";
+  const out = JSON.parse(txt.replace(/^```(json)?|```$/g, "").trim());
+  return { summary: out.summary || "", items: Array.isArray(out.items) ? out.items.slice(0, 8) : [] };
+}
+const words = s => new Set(String(s || "").toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(w => w.length > 2 || /^\d+$/.test(w)));
+const normColor = s => String(s || "").toLowerCase().replace(/[^a-z]/g, "");
+// One Gemini item -> the real Rebrickable part/fig and the sets that really contain it
+async function verifyAI(x) {
+  const r = { x, sets: [], name: x.name || x.search || "", color: x.color || "", img: "" };
+  if (x.kind === "minifig") {
+    const f = await figLookup(x.fig_name || x.name || "");
+    if (f) { r.name = f.name; r.img = f.set_img_url; r.fig = f; r.sets = await rbAll(`/minifigs/${encodeURIComponent(f.set_num)}/sets/`); r.color = "דמות שלמה"; return r }
+    return r;
+  }
+  const cand = [], exact = new Set();
+  if (x.part_num) {
+    const q = encodeURIComponent(x.part_num);
+    const p0 = await rb(`/parts/${q}/`), a = await rb(`/parts/?bricklink_id=${q}`);
+    for (const p of [p0, a && a.results[0]]) if (p) { cand.push(p); exact.add(p.part_num) }
+    const base = String(x.part_num).replace(/(pb|pr|pat|px|c)\d.*$/i, "");      // printed/pattern variants share the base mould number
+    const v = await rb(`/parts/?search=${encodeURIComponent(base || x.part_num)}&page_size=100`); if (v) cand.push(...v.results);
+  }
+  for (const q of [x.search, String(x.search || "").split(/\s+/).slice(0, 2).join(" ")]) {
+    if (!q) continue; const s = await rb(`/parts/?search=${encodeURIComponent(q)}&page_size=100`);
+    if (s && s.count) { cand.push(...s.results); break }
+  }
+  if (!cand.length) return r;
+  const want = words(x.name + " " + x.search), wantText = (x.name + " " + x.search).toLowerCase();
+  const score = c => { const w = words(c.name); let s = 0; for (const t of want) if (w.has(t)) s++; s -= .05 * Math.abs(w.size - want.size);
+    if (exact.has(c.part_num)) s += 1; const odd = /duplo|quatro|primo|fabuland|scala|belville|clikits/i;
+    if (odd.test(c.name) && !odd.test(wantText)) s -= 3; return s };
+  const seenP = new Set(), ranked = cand.filter(c => !seenP.has(c.part_num) && seenP.add(c.part_num)).map(c => ({ c, s: score(c) })).sort((a, b) => b.s - a.s);
+  const nc = normColor(x.color);
+  const colorPick = cs => { let k = cs.filter(c => normColor(c.color_name) === nc); if (!k.length && nc) k = cs.filter(c => normColor(c.color_name).includes(nc) || nc.includes(normColor(c.color_name))); return k };
+  let p = ranked[0].c, cs = null, pick = [];
+  for (const { c, s } of ranked.slice(0, 4)) {            // among the best name matches, prefer one that exists in the colour Gemini saw
+    if (s < ranked[0].s - 1) break;
+    const cc = await rbAll(`/parts/${encodeURIComponent(c.part_num)}/colors/`);
+    if (!cs) { cs = cc; p = c }
+    const k = colorPick(cc); if (k.length || cc.length === 1) { p = c; cs = cc; pick = k.length ? k : cc; break }
+  }
+  if (!pick.length) { pick = cs.slice(0, 4); r.colorUnsure = cs.length > 1 }
+  pick = pick.slice(0, 3);
+  for (const c of pick) r.sets.push(...await rbAll(`/parts/${encodeURIComponent(p.part_num)}/colors/${c.color_id}/sets/`));
+  const seen = new Set(); r.sets = r.sets.filter(s => !seen.has(s.set_num) && seen.add(s.set_num));
+  r.part = p; r.name = p.name; r.img = pick[0] && pick[0].part_img_url || p.part_img_url || ""; r.color = pick.map(c => c.color_name).join(" / ");
+  return r;
+}
+const KIND_HE = { minifig: "דמות", head: "ראש", headgear: "כיסוי ראש", torso: "גוף", legs: "רגליים", accessory: "אביזר", part: "חלק" };
+async function renderAI(box, res) {
+  if (res.err) { box.innerHTML = `<div class="err">Gemini: ${esc(res.err)}</div>`; return }
+  box.innerHTML = `<div class="spin">🤖 בודק מול הקטלוג את מה ש-Gemini זיהה…</div>`;
+  const rows = [];
+  for (const x of res.items) { try { rows.push(await verifyAI(x)) } catch (e) { rows.push({ x, sets: [], name: x.name, err: e.message }) } }
+  const gem = x => new Set((x.sets || []).map(s => String(s).includes("-") ? String(s) : s + "-1"));
+  for (const r of rows) { const g = gem(r.x); r.sets.sort((a, b) => (g.has(b.set_num) - g.has(a.set_num)) || (b.year - a.year)) }
+  const tally = {}, info = {};
+  for (const r of rows) for (const s of r.sets) { (tally[s.set_num] = tally[s.set_num] || []).push(r); info[s.set_num] = s }
+  const multi = Object.entries(tally).filter(([, rs]) => rs.length >= 2).sort((a, b) => b[1].length - a[1].length).slice(0, 6);
+  const chip = (s, sure) => `<button class="chip ${sure ? "sure" : ""}" data-s="${esc(s.set_num)}">${sure ? "✅ " : ""}${esc(s.set_num.replace(/-1$/, ""))} ${esc((s.name || "").slice(0, 24))} · ${s.year || ""}</button>`;
+  const ROWS = rows.filter(r => r.sets.length);
+  box.innerHTML = `<h2>🤖 ניתוח חכם</h2>${res.summary ? `<p>${esc(res.summary)}</p>` : ""}
+    ${multi.length ? `<div class="tip"><b>סטים שמתאימים לכמה חלקים בתמונה:</b><div class="chips wrap">${multi.map(([s, rs]) => chip(info[s]) + `<span class="mut">${rs.length} חלקים</span>`).join("")}</div></div>` : ""}
+    ${rows.map((r, i) => `<div class="ai"><button class="item" ${r.sets.length ? `data-r="${ROWS.indexOf(r)}"` : ""}><img src="${esc(r.img)}" alt=""><div class="x"><b>${esc(KIND_HE[r.x.kind] || "חלק")}: ${esc(r.name)}</b>
+      <span class="mut">${esc(r.color)}${r.colorUnsure ? " (צבע לא אומת)" : ""} · ${r.sets.length ? (r.sets.length === 1 ? "רק בסט אחד!" : r.sets.length + " סטים") : (r.err ? esc(r.err) : "לא נמצא בקטלוג")}</span></div></button>
+      ${r.sets.length ? `<div class="chips wrap">${r.sets.slice(0, 6).map(s => chip(s, r.sets.length === 1)).join("")}${r.sets.length > 6 ? `<button class="chip" data-r="${ROWS.indexOf(r)}">עוד ${r.sets.length - 6} ›</button>` : ""}</div>` : ""}</div>`).join("")}
+    <p class="mut">Gemini מזהה, והאפליקציה בודקת כל חלק מול הקטלוג. ✅ = החלק קיים רק בסט הזה. הקשה על חלק פותחת את כל הסטים שלו עם אפשרות לצמצם.</p>`;
+  box.querySelectorAll("[data-s]").forEach(b => b.onclick = () => go("set", b.dataset.s));
+  box.querySelectorAll("[data-r]").forEach(b => b.onclick = () => { const r = ROWS[+b.dataset.r]; go("pickset", { sets: r.sets, title: r.name }) });
+}
+
 async function shrink(file) { // phone photos are huge, send ~1024px
   try {
     const bmp = await createImageBitmap(file);
@@ -164,12 +284,15 @@ const VIEWS = {
     const url = URL.createObjectURL(file);
     busy("מזהה");
     try {
-      const items = await brickognize(await shrink(file));
+      const small = await shrink(file), gk = LS.get("gkey", "");
+      const gemP = gk ? geminiAnalyze(small).catch(e => ({ err: e.message })) : null;
+      const items = await (gk ? brickognize(small).catch(() => []) : brickognize(small));
       const top = items[0], unsure = !top || (top.score || 0) < .7;
       const tip = unsure ? `<div class="tip"><b>${top ? "הזיהוי לא בטוח." : "לא זוהה."} איפה לחפש קוד או סימן מזהה:</b><br>${esc(codeTip(top && top.name, top && top.id))}
-        <div class="row"><button class="btn2" id="again">📷 צלם שוב בתקריב</button></div>
+        <div class="row"><button class="btn2" id="again">📷 צלם שוב בתקריב</button><button class="btn2" id="split">🧩 פצל לחלקים וזהה כל אחד</button></div>
+        ${gk ? "" : `<p>💡 לזיהוי חכם (גם של דמות שמורכבת מכמה סטים): הוסף מפתח Gemini חינמי ב-⚙ הגדרות.</p>`}
         <div class="row"><input id="code" placeholder="הקלד את המספר שמצאת" inputmode="numeric" dir="ltr"><button class="btn2" id="codego">חפש</button></div></div>` : "";
-      app.innerHTML = `<img class="prev" src="${url}" alt="">${tip}<h2>${unsure ? "אולי אחד מאלה?" : "מה זה?"}</h2><div class="list">${items.slice(0, 6).map((it, i) =>
+      app.innerHTML = `<img class="prev" src="${url}" alt="">${gk ? `<div id="ai"><div class="spin">🤖 Gemini מנתח את התמונה…</div></div>` : ""}${tip}<h2>${unsure ? "אולי אחד מאלה?" : "מה זה?"}</h2><div class="list">${items.slice(0, 6).map((it, i) =>
         `<button class="item" data-i="${i}"><img src="${esc(it.img_url)}" alt=""><div class="x"><b>${esc(it.name)}</b>
         <span class="mut">${esc(it.id)} · ${it.type === "fig" ? "דמות" : it.type === "set" ? "סט" : "חלק"} · ${Math.round((it.score || 0) * 100)}%</span></div></button>`).join("")
         || '<div class="mut">לא זוהה. נסה צילום קרוב יותר על רקע אחיד.</div>'}</div>
@@ -177,9 +300,11 @@ const VIEWS = {
       app.querySelectorAll("[data-i]").forEach(b => b.onclick = () => go("bl", items[+b.dataset.i]));
       if (unsure) {
         $("#again").onclick = () => $("#cam").click();
+        $("#split").onclick = () => go("pile", file);
         const cg = () => { const v = $("#code").value.trim(); if (v) go("search", v) };
         $("#codego").onclick = cg; $("#code").onkeydown = e => { if (e.key === "Enter") cg() };
       }
+      if (gemP) { const box = $("#ai"); await renderAI(box, await gemP) }
     } catch (e) { app.innerHTML = ""; fail(e) }
   },
 
@@ -206,15 +331,22 @@ const VIEWS = {
     busy("מחפש");
     try {
       const id = encodeURIComponent(q);
-      if (/^\d{6,8}$/.test(q)) { // Element ID from a LEGO booklet = exact part + color
-        const el = await rb(`/elements/${id}/`);
+      const setLike = /^\d{3,8}(-\d+)?$/.test(q);
+      const [el, exact] = await Promise.all([
+        /^\d{6,8}$/.test(q) ? rb(`/elements/${id}/`) : null,   // Element ID from a LEGO booklet = exact part + color
+        setLike ? rb(`/sets/${q.includes("-") ? id : id + "-1"}/`) : null]);
+      if (exact && exact.set_num && !(el && el.part)) {        // a set number: straight to its parts list
+        stack[stack.length - 1] = ["set", exact.set_num];      // replace the search step so Back goes home, not into a loop
+        return go("set", exact.set_num, false);
+      }
+      if (!exact) {
         if (el && el.part) {
           const sets = await rbAll(`/parts/${encodeURIComponent(el.part.part_num)}/colors/${el.color.id}/sets/`);
           return go("pickset", { sets, title: `${el.part.name} · ${el.color.name}` });
         }
       }
       const [set, part, parts, figs, sets] = await Promise.all([
-        /^\d{3,7}(-\d+)?$/.test(q) ? rb(`/sets/${q.includes("-") ? id : id + "-1"}/`) : null,
+        exact,
         rb(`/parts/${id}/`),
         rb(`/parts/?search=${id}&page_size=20`),
         rb(`/minifigs/?search=${id}&page_size=20`),
@@ -474,6 +606,8 @@ const VIEWS = {
     setTitle("הגדרות");
     app.innerHTML = `<h2>מפתח Rebrickable</h2><div class="row"><input id="k" value="${esc(LS.get("key", ""))}" autocomplete="off" dir="ltr"><button class="btn2" id="ks">שמור</button></div>
       <p class="mut">נשמר רק בטלפון הזה.</p>
+      <h2>🤖 מפתח Gemini (חינמי, לזיהוי חכם)</h2><div class="row"><input id="gk" value="${esc(LS.get("gkey", ""))}" placeholder="AIza..." autocomplete="off" dir="ltr"><button class="btn2" id="gks">שמור</button></div>
+      <p class="mut">יוצרים בחינם ב-<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, בלי כרטיס אשראי. נשמר רק בטלפון הזה. בלי מפתח האפליקציה עובדת כרגיל.</p>
       <h2>סנכרון בין מכשירים (משתמש אחד)</h2>
       <p class="mut">אותו קוד סנכרון בכל טלפון = אותם סטים ואותם סימונים. אפשר להתחיל סט בטלפון אחד ולהמשיך בשני.</p>
       <div class="row"><input id="gt" value="${esc(LS.get("ghsync", ""))}" placeholder="קוד סנכרון (ghp_...)" autocomplete="off" dir="ltr"><button class="btn2" id="gs">שמור</button></div>
@@ -481,6 +615,7 @@ const VIEWS = {
       <h2>גיבוי</h2><div class="row"><button class="btn2" id="ex">ייצוא סימונים</button><button class="btn2" id="im">ייבוא</button></div>
       <p class="mut">ייצוא מעתיק את כל הסטים והסימונים, ואפשר להדביק במכשיר אחר.</p>`;
     $("#ks").onclick = () => { LS.set("key", $("#k").value.trim()); stack = []; go("home") };
+    $("#gks").onclick = () => { LS.set("gkey", $("#gk").value.trim()); LS.set("gmodel", ""); toast("נשמר") };
     $("#gs").onclick = async () => { LS.set("ghsync", $("#gt").value.trim()); $("#gst").textContent = "מסנכרן…"; await syncNow(true); $("#gst").textContent = LS.get("syncMsg", "") };
     $("#gn").onclick = async () => { $("#gst").textContent = "מסנכרן…"; await syncNow(true); $("#gst").textContent = LS.get("syncMsg", "") };
     $("#ex").onclick = () => {
