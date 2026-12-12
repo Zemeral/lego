@@ -46,6 +46,13 @@ progress{width:100%;height:12px;accent-color:var(--ok)}
 .spin{padding:40px 0;text-align:center;color:var(--mut)}
 details{margin-top:24px}summary{color:var(--mut);padding:8px 0}
 .err{background:#fdecea;color:#8a1c1c;border-radius:10px;padding:10px;margin:10px 0}
+.sheet{position:fixed;inset:0;z-index:8;display:flex;flex-direction:column;justify-content:flex-end}
+.sheet .sb{position:absolute;inset:0;background:#0008}
+.sheet .sp{position:relative;background:var(--card);border-radius:18px 18px 0 0;padding:14px 16px calc(16px + env(safe-area-inset-bottom));max-height:92vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px}
+.zoom{width:100%;height:min(60vh,420px);overflow:auto;background:#fff;border-radius:12px;-webkit-overflow-scrolling:touch}
+.zoom img{width:100%;height:auto;display:block;margin:auto}
+.zr{display:flex;align-items:center;gap:8px}.zr input{flex:1}
+.card{cursor:pointer}
 img.prev{max-width:100%;max-height:200px;display:block;margin:8px auto;border-radius:10px}
 </style>
 </head>
@@ -406,17 +413,24 @@ function renderSet(num, s) {
     const doneList = items.filter(it => !left(it));
     app.innerHTML = `<div class="item" style="cursor:default"><img src="${esc(s.img)}" alt=""><div class="x"><b>${esc(num)}</b>
       <span class="mut">נמצאו ${p.got} מתוך ${p.need}, חסרים ${p.need - p.got}</span><progress max="${p.need}" value="${p.got}"></progress></div></div>
-      <p class="mut">לחיצה על חלק = מצאתי אחד. כשנמצאו כולם הוא יורד מהרשימה.</p>
+      <p class="mut">לחיצה על חלק פותחת תמונה גדולה עם זום וכפתור "מצאתי". כשנמצאו כולם הוא יורד מהרשימה.</p>
       <div class="chips"><button class="chip ${filter ? "" : "on"}" data-c="">הכול</button>${chips}</div>
       ${sections || '<div class="spin">🎉 הסט הושלם!</div>'}
       <details ${showDone ? "open" : ""}><summary>נמצאו (${doneList.length}), לחיצה מחזירה לרשימה</summary><div class="grid">${doneList.map(card).join("")}</div></details>
       <div class="row" style="margin-top:24px"><button class="btn2" id="miss">העתק רשימת חסרים</button><button class="btn2" id="del">הסר סט</button></div>`;
     app.querySelectorAll(".chip").forEach(b => b.onclick = () => { filter = b.dataset.c || null; draw() });
-    app.querySelectorAll(".card").forEach(c => c.onclick = () => {
-      const it = items.find(x => x.k === c.dataset.k); const prev = f[it.k] || 0;
-      if (prev >= it.qty) { f[it.k] = 0; showDone = true; toast(`${it.name} חזר לרשימה`) }
-      else { f[it.k] = prev + 1; showDone = false; toast(`נמצא: ${it.name} (${f[it.k]}/${it.qty})`, () => { f[it.k] = prev; save(); draw() }) }
+    const setFound = (it, n, msg) => {
+      const prev = f[it.k] || 0; f[it.k] = Math.max(0, Math.min(n, it.qty)); showDone = n === 0 && prev >= it.qty;
       save(); const y = window.scrollY; draw(); window.scrollTo(0, y);
+      toast(msg, () => { f[it.k] = prev; save(); const y2 = window.scrollY; draw(); window.scrollTo(0, y2) });
+    };
+    app.querySelectorAll(".card").forEach(c => c.onclick = () => {
+      const it = items.find(x => x.k === c.dataset.k);
+      partSheet(it, f[it.k] || 0, {
+        one: () => setFound(it, (f[it.k] || 0) + 1, `נמצא: ${it.name} (${Math.min((f[it.k] || 0) + 1, it.qty)}/${it.qty})`),
+        all: () => setFound(it, it.qty, `נמצאו כל ה-${it.qty}: ${it.name}`),
+        reset: () => setFound(it, 0, `${it.name} חזר לרשימה`)
+      });
     });
     $("#miss").onclick = () => {
       const L = items.filter(left).map(it => `${left(it)} x ${it.num} ${it.color} - ${it.name}`);
@@ -429,6 +443,34 @@ function renderSet(num, s) {
     };
   };
   draw();
+}
+
+// Part detail sheet: big zoomable image + explicit "found" buttons (tap on a card no longer marks it)
+function partSheet(it, got, act) {
+  document.querySelectorAll(".sheet").forEach(x => x.remove());
+  const left = it.qty - Math.min(got, it.qty);
+  const sh = document.createElement("div"); sh.className = "sheet";
+  sh.innerHTML = `<div class="sb"></div><div class="sp">
+    <div class="zoom" id="zw"><img id="zi" src="${esc(it.img)}" alt=""></div>
+    <div class="zr"><span>🔍</span><input type="range" id="zs" min="1" max="4" step="0.1" value="1"><button class="btn2" id="zx">✕</button></div>
+    <b style="font-size:16px">${esc(it.name)}</b>
+    <div class="mut" style="direction:ltr;text-align:right">${esc(it.num)}</div>
+    <div class="mut"><span class="sw" style="background:#${esc(it.rgb)}"></span> ${esc(it.color)} · בסט: ${it.qty} · נמצאו: ${Math.min(got, it.qty)} · חסרים: ${left}</div>
+    <div class="row">${left ? `<button class="btn" id="s1" style="background:var(--ok)">✓ מצאתי אחד</button>` : ""}
+      ${left > 1 ? `<button class="btn" id="sa">מצאתי את כל ה-${left}</button>` : ""}</div>
+    ${got ? '<button class="btn2" id="sr" style="width:100%">החזר לרשימה (איפוס)</button>' : ""}
+    <p class="mut" style="text-align:center">הקשה על התמונה מגדילה, גרירה מזיזה</p></div>`;
+  document.body.appendChild(sh);
+  const img = sh.querySelector("#zi"), wrap = sh.querySelector("#zw"), rng = sh.querySelector("#zs");
+  const zoom = z => { const cx = wrap.scrollLeft + wrap.clientWidth / 2, cy = wrap.scrollTop + wrap.clientHeight / 2, old = img.offsetWidth;
+    img.style.width = (z * 100) + "%"; rng.value = z; const k = img.offsetWidth / old;
+    wrap.scrollLeft = cx * k - wrap.clientWidth / 2; wrap.scrollTop = cy * k - wrap.clientHeight / 2 };
+  rng.oninput = () => zoom(+rng.value);
+  img.onclick = () => zoom(+rng.value < 2 ? 2.5 : 1);
+  const close = () => sh.remove();
+  sh.querySelector(".sb").onclick = close; sh.querySelector("#zx").onclick = close;
+  const b = (id, fn) => { const x = sh.querySelector(id); if (x) x.onclick = () => { close(); fn() } };
+  b("#s1", act.one); b("#sa", act.all); b("#sr", act.reset);
 }
 
 let tt;
