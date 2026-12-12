@@ -125,6 +125,7 @@ function progress(s, f) {
 const VIEWS = {
   home() {
     setTitle("משלים סטים");
+    NARROW = null;
     const sets = mySets();
     const rows = Object.entries(sets).sort((a, b) => (b[1].touched || 0) - (a[1].touched || 0)).map(([n, s]) => {
       const p = progress(s, found(n));
@@ -231,13 +232,86 @@ const VIEWS = {
     catch (e) { app.innerHTML = ""; fail(e) }
   },
 
-  pickset({ sets, title }) {
+  async pickset({ sets, title }) {
     setTitle(title);
-    sets = sets.filter(s => s && s.set_num).sort((a, b) => b.year - a.year);
-    app.innerHTML = `<h2>מופיע ב-${sets.length} סטים. בחר סט להשלמה:</h2><div class="list">${sets.map((s, i) =>
-      `<button class="item" data-i="${i}"><img src="${esc(s.set_img_url)}" alt=""><div class="x"><b>${esc(s.name)}</b>
-      <span class="mut">${esc(s.set_num)} · ${s.year} · ${s.num_parts} חלקים</span></div></button>`).join("")}</div>`;
-    app.querySelectorAll("[data-i]").forEach(b => b.onclick = () => go("set", sets[+b.dataset.i].set_num));
+    sets = sets.filter(s => s && s.set_num && !s.set_num.startsWith("fig-")).sort((a, b) => b.year - a.year);
+    let note = "";
+    if (NARROW) { // second photo: keep only sets that contain both parts
+      const before = NARROW.length, keep = new Set(NARROW.map(s => s.set_num));
+      sets = sets.filter(s => keep.has(s.set_num));
+      note = `<p class="mut">צומצם לפי החלק הנוסף: מ-${before} ל-${sets.length} סטים.</p>`;
+      NARROW = null;
+    }
+    const themes = await themeTable().catch(() => ({}));
+    let th = null, yr = null;
+    const draw = () => {
+      const view = sets.filter(s => (!th || s.theme_id == th) && (!yr || Math.floor(s.year / 5) * 5 == yr));
+      const cnt = (arr, f) => arr.reduce((m, s) => (m[f(s)] = (m[f(s)] || 0) + 1, m), {});
+      const tc = cnt(sets.filter(s => !yr || Math.floor(s.year / 5) * 5 == yr), s => s.theme_id);
+      const yc = cnt(sets.filter(s => !th || s.theme_id == th), s => Math.floor(s.year / 5) * 5);
+      const chip = (kind, v, label, n, on) => `<button class="chip ${on ? "on" : ""}" data-${kind}="${v}">${esc(label)} ${n}</button>`;
+      const multi = view.length > 1;
+      app.innerHTML = note + `<h2>${view.length === 1 ? "נמצא סט אחד:" : `מופיע ב-${view.length} סטים`}</h2>` +
+        (multi ? `<div class="list" style="margin-bottom:12px">
+          <button class="btn" id="more">📷 צלם עוד חלק מאותו סט</button>
+          ${view.length <= 15 ? '<button class="btn2" id="ask" style="width:100%;padding:14px">❓ שאל אותי שאלות עד שנגיע לסט אחד</button>' : '<p class="mut">מעל 15 סטים: צלם עוד חלק או סנן, ואז אפשר לעבור לשאלות.</p>'}
+        </div>` : "") +
+        (Object.keys(tc).length > 1 ? `<div class="mut">סדרה:</div><div class="chips">${chip("t", "", "הכול", sets.length, !th)}${Object.entries(tc).sort((a, b) => b[1] - a[1]).map(([t, n]) => chip("t", t, themes[t] || t, n, th == t)).join("")}</div>` : "") +
+        (Object.keys(yc).length > 1 ? `<div class="mut">שנים:</div><div class="chips">${chip("y", "", "הכול", sets.length, !yr)}${Object.entries(yc).sort((a, b) => b[0] - a[0]).map(([y, n]) => chip("y", y, `${y}-${+y + 4}`, n, yr == y)).join("")}</div>` : "") +
+        `<div class="list">${view.map((s, i) =>
+        `<button class="item" data-i="${i}"><img src="${esc(s.set_img_url)}" alt=""><div class="x"><b>${esc(s.name)}</b>
+        <span class="mut">${esc(s.set_num)} · ${s.year} · ${esc(themes[s.theme_id] || "")} · ${s.num_parts} חלקים</span></div></button>`).join("")}</div>`;
+      app.querySelectorAll("[data-i]").forEach(b => b.onclick = () => go("set", view[+b.dataset.i].set_num));
+      app.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { th = b.dataset.t || null; draw() });
+      app.querySelectorAll("[data-y]").forEach(b => b.onclick = () => { yr = b.dataset.y || null; draw() });
+      const more = $("#more"); if (more) more.onclick = () => { NARROW = view; toast("צלם חלק נוסף מאותו סט"); $("#cam").click() };
+      const ask = $("#ask"); if (ask) ask.onclick = () => go("quiz", view);
+    };
+    draw();
+  },
+
+  async quiz(cands) { // 20-questions: ask about the part that best splits the remaining sets
+    setTitle("שאלות לצמצום");
+    const inv = {};
+    try {
+      for (let i = 0; i < cands.length; i++) {
+        busy(`בודק את רשימות החלקים (${i + 1}/${cands.length})`);
+        const n = cands[i].set_num;
+        const [parts, figs] = await Promise.all([rbAll(`/sets/${encodeURIComponent(n)}/parts/?inc_minifig_parts=0`), rbAll(`/sets/${encodeURIComponent(n)}/minifigs/`)]);
+        inv[n] = {};
+        for (const p of parts) if (!p.is_spare) inv[n][p.part.part_num + "|" + p.color.id] = { img: p.part.part_img_url, name: p.part.name, color: p.color.name, num: p.part.part_num, fig: false };
+        for (const f of figs) inv[n]["fig:" + f.set_num] = { img: f.set_img_url, name: f.set_name, color: "דמות", num: f.set_num, fig: true };
+      }
+    } catch (e) { app.innerHTML = ""; return fail(e) }
+    let left = cands.slice(); const asked = new Set();
+    const next = () => {
+      if (left.length === 1) { toast("נמצא הסט!"); return go("set", left[0].set_num) }
+      if (!left.length) { app.innerHTML = '<div class="spin">אף סט לא מתאים לתשובות. חזור ונסה שוב.</div>'; return }
+      const cnt = {};
+      for (const s of left) for (const k in inv[s.set_num]) if (!asked.has(k)) cnt[k] = (cnt[k] || 0) + 1;
+      let best = null, score = -1;
+      for (const k in cnt) {
+        if (cnt[k] === left.length) continue;           // in all sets: useless
+        const info = Object.values(inv).find(x => x[k])[k];
+        const sc = Math.min(cnt[k], left.length - cnt[k]) + (info.fig ? .6 : 0) + (info.img ? .2 : 0);  // even split, prefer minifigs
+        if (sc > score) { score = sc; best = k }
+      }
+      if (!best) { // no distinguishing part left
+        app.innerHTML = `<h2>הסטים האלה זהים כמעט לגמרי. בחר לפי התמונה:</h2><div class="list">${left.map((s, i) => `<button class="item" data-i="${i}"><img src="${esc(s.set_img_url)}" alt=""><div class="x"><b>${esc(s.name)}</b><span class="mut">${esc(s.set_num)} · ${s.year}</span></div></button>`).join("")}</div>`;
+        app.querySelectorAll("[data-i]").forEach(b => b.onclick = () => go("set", left[+b.dataset.i].set_num));
+        return;
+      }
+      const info = Object.values(inv).find(x => x[best])[best];
+      app.innerHTML = `<p class="mut">נשארו ${left.length} סטים אפשריים</p><h2>יש לך את ${info.fig ? "הדמות" : "החלק"} הזה?</h2>
+        <div class="card" style="max-width:260px;margin:0 auto"><img src="${esc(info.img)}" alt=""><div class="t" style="font-size:14px;max-height:none">${esc(info.name)}</div><div class="s">${esc(info.num)} · ${esc(info.color)}</div></div>
+        <div class="row" style="margin-top:16px"><button class="btn" id="yes" style="background:var(--ok)">כן, יש לי</button><button class="btn" id="no">לא</button></div>
+        <button class="btn2" id="skip" style="width:100%">לא בטוח, שאלה אחרת</button>
+        <details><summary>הסטים שנשארו (${left.length})</summary><div class="list">${left.map(s => `<div class="item"><img src="${esc(s.set_img_url)}" alt=""><div class="x"><b>${esc(s.name)}</b><span class="mut">${esc(s.set_num)}</span></div></div>`).join("")}</div></details>`;
+      $("#yes").onclick = () => { asked.add(best); left = left.filter(s => inv[s.set_num][best]); next() };
+      $("#no").onclick = () => { asked.add(best); left = left.filter(s => !inv[s.set_num][best]); next() };
+      $("#skip").onclick = () => { asked.add(best); next() };
+    };
+    next();
   },
 
   async set(num) {
@@ -267,6 +341,12 @@ const VIEWS = {
   }
 };
 
+let NARROW = null; // candidate sets waiting for a second photo
+async function themeTable() {
+  let t = LS.get("themes", null);
+  if (!t) { t = {}; for (const x of await rbAll("/themes/")) t[x.id] = x.name; LS.set("themes", t) }
+  return t;
+}
 async function colorTable() {
   let t = LS.get("colors", null);
   if (!t) { t = {}; for (const c of await rbAll("/colors/")) t[c.id] = c.rgb; LS.set("colors", t) }
