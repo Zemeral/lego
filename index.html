@@ -606,7 +606,7 @@ const VIEWS = {
     setTitle("הגדרות");
     app.innerHTML = `<h2>מפתח Rebrickable</h2><div class="row"><input id="k" value="${esc(LS.get("key", ""))}" autocomplete="off" dir="ltr"><button class="btn2" id="ks">שמור</button></div>
       <p class="mut">נשמר רק בטלפון הזה.</p>
-      <h2>🤖 מפתח Gemini (חינמי, לזיהוי חכם)</h2><div class="row"><input id="gk" value="${esc(LS.get("gkey", ""))}" placeholder="AIza..." autocomplete="off" dir="ltr"><button class="btn2" id="gks">שמור</button></div>
+      <h2>🤖 מפתח Gemini (חינמי, לזיהוי חכם)</h2><div class="row"><input id="gk" value="${esc(LS.get("gkey", ""))}" placeholder="AIza..." autocomplete="off" dir="ltr"><button class="btn2" id="gks">שמור ובדוק</button></div><p id="gkst" style="font-weight:700"></p>
       <p class="mut">יוצרים בחינם ב-<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>, בלי כרטיס אשראי. נשמר רק בטלפון הזה. בלי מפתח האפליקציה עובדת כרגיל.</p>
       <h2>סנכרון בין מכשירים (משתמש אחד)</h2>
       <p class="mut">אותו קוד סנכרון בכל טלפון = אותם סטים ואותם סימונים. אפשר להתחיל סט בטלפון אחד ולהמשיך בשני.</p>
@@ -615,7 +615,14 @@ const VIEWS = {
       <h2>גיבוי</h2><div class="row"><button class="btn2" id="ex">ייצוא סימונים</button><button class="btn2" id="im">ייבוא</button></div>
       <p class="mut">ייצוא מעתיק את כל הסטים והסימונים, ואפשר להדביק במכשיר אחר.</p>`;
     $("#ks").onclick = () => { LS.set("key", $("#k").value.trim()); stack = []; go("home") };
-    $("#gks").onclick = () => { LS.set("gkey", $("#gk").value.trim()); LS.set("gmodel", ""); toast("נשמר") };
+    $("#gks").onclick = async () => {
+      LS.set("gkey", $("#gk").value.trim()); LS.set("gmodel", "");
+      if (!LS.get("gkey", "")) return toast("נמחק");
+      $("#gkst").textContent = "בודק את המפתח…";
+      try { await gemFetch("models?pageSize=1"); const m = await gemModel(); $("#gkst").textContent = "✅ המפתח תקין (" + m + ")" }
+      catch (e) { LS.set("gmodel", ""); $("#gkst").textContent = "⚠ " + e.message }
+    };
+    if (LS.get("gkey", "")) $("#gkst").textContent = LS.get("gmodel", "") ? "✅ המפתח עבד (" + LS.get("gmodel", "") + ")" : "נשמר מפתח. לחץ שמור כדי לבדוק אותו.";
     $("#gs").onclick = async () => { LS.set("ghsync", $("#gt").value.trim()); $("#gst").textContent = "מסנכרן…"; await syncNow(true); $("#gst").textContent = LS.get("syncMsg", "") };
     $("#gn").onclick = async () => { $("#gst").textContent = "מסנכרן…"; await syncNow(true); $("#gst").textContent = LS.get("syncMsg", "") };
     $("#ex").onclick = () => {
