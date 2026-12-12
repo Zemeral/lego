@@ -842,6 +842,8 @@ function renderSet(num, s) {
     for (const k of PREMARK.keys) { const it = items.find(x => x.k === k); if (it && !(f[k] > 0)) { f[k] = 1; n++ } }
     PREMARK = null; save(); if (n) setTimeout(() => toast(`סומנו ${n} חלקים מהסריקה כנמצאו`), 300);
   }
+  const book = "https://www.lego.com/en-il/service/building-instructions/" + encodeURIComponent(num.replace(/-1$/, ""));
+  const stickers = s.parts.filter(it => it.cat === 58 || /^Sticker Sheet/i.test(it.name));
   const draw = () => {
     const p = progress(s, f);
     const groups = {};
@@ -864,26 +866,29 @@ function renderSet(num, s) {
     const doneList = items.filter(it => !left(it));
     app.innerHTML = `<div class="item" style="cursor:default"><img src="${esc(s.img)}" alt=""><div class="x"><b>${esc(num)}</b>
       <span class="mut">נמצאו ${p.got} מתוך ${p.need}, חסרים ${p.need - p.got}</span><progress max="${p.need}" value="${p.got}"></progress></div></div>
+      <a class="btn" style="display:block;text-align:center;text-decoration:none;background:#1565c0;margin-top:8px" target="_blank" rel="noopener" href="${book}">📘 חוברת ההרכבה של לגו</a>
+      <div class="tip">${stickers.length ? `<b>📄 בסט יש ${stickers.length > 1 ? stickers.length + " גיליונות" : "גיליון"} מדבקות.</b> חלקים שמקבלים מדבקה מופיעים ברשימה כחלקים חלקים, בלי הדפס. בחוברת מסומן בכל שלב איזו מדבקה מודבקת ועל איזה חלק. <button class="btn2" id="stk">הצג את גיליון המדבקות</button>`
+        : `אין בסט הזה מדבקות: חלק עם ציור הוא חלק מודפס.`} כדי להבין לאן שייך חלק, פתח את החוברת. בסופה יש רשימת כל החלקים של הסט.</div>
       <p class="mut">לחיצה על חלק פותחת תמונה גדולה עם זום וכפתור "מצאתי". כשנמצאו כולם הוא יורד מהרשימה.</p>
       <div class="chips"><button class="chip ${filter ? "" : "on"}" data-c="">הכול</button>${chips}</div>
       ${sections || '<div class="spin">🎉 הסט הושלם!</div>'}
       <details ${showDone ? "open" : ""}><summary>נמצאו (${doneList.length}), לחיצה מחזירה לרשימה</summary><div class="grid">${doneList.map(card).join("")}</div></details>
-      <div class="row" style="margin-top:24px"><button class="btn2" id="miss">העתק רשימת חסרים</button><button class="btn2" id="del">הסר סט</button></div>
-      <a class="btn2" style="display:block;text-align:center;text-decoration:none" target="_blank" rel="noopener" href="https://www.lego.com/he-il/service/building-instructions/${esc(num.replace(/-1$/, ""))}">📘 חוברת הוראות רשמית (lego.com)</a>`;
+      <div class="row" style="margin-top:24px"><button class="btn2" id="miss">העתק רשימת חסרים</button><button class="btn2" id="del">הסר סט</button></div>`;
+    if (stickers.length) $("#stk").onclick = () => openSheet(stickers[0]);
     app.querySelectorAll(".chip").forEach(b => b.onclick = () => { filter = b.dataset.c || null; draw() });
     const setFound = (it, n, msg) => {
       const prev = f[it.k] || 0; f[it.k] = Math.max(0, Math.min(n, it.qty)); showDone = n === 0 && prev >= it.qty;
       save(); const y = window.scrollY; draw(); window.scrollTo(0, y);
       toast(msg, () => { f[it.k] = prev; save(); const y2 = window.scrollY; draw(); window.scrollTo(0, y2) });
     };
-    app.querySelectorAll(".card").forEach(c => c.onclick = () => {
-      const it = items.find(x => x.k === c.dataset.k);
+    app.querySelectorAll(".card").forEach(c => c.onclick = () => openSheet(items.find(x => x.k === c.dataset.k)));
+    function openSheet(it) {
       partSheet(it, f[it.k] || 0, {
         one: () => setFound(it, (f[it.k] || 0) + 1, `נמצא: ${it.name} (${Math.min((f[it.k] || 0) + 1, it.qty)}/${it.qty})`),
         all: () => setFound(it, it.qty, `נמצאו כל ה-${it.qty}: ${it.name}`),
         reset: () => setFound(it, 0, `${it.name} חזר לרשימה`)
-      });
-    });
+      }, { book, stickers: stickers.length > 0 });
+    }
     $("#miss").onclick = () => {
       const L = items.filter(left).map(it => `${left(it)} x ${it.num} ${it.color} - ${it.name}`);
       navigator.clipboard.writeText(`${num} ${s.name}\nחסרים:\n` + L.join("\n")).then(() => toast(`הועתקו ${L.length} שורות`));
@@ -898,7 +903,7 @@ function renderSet(num, s) {
 }
 
 // Part detail sheet: big zoomable image + explicit "found" buttons (tap on a card no longer marks it)
-function partSheet(it, got, act) {
+function partSheet(it, got, act, ctx = {}) {
   document.querySelectorAll(".sheet").forEach(x => x.remove());
   const left = it.qty - Math.min(got, it.qty);
   const sh = document.createElement("div"); sh.className = "sheet";
@@ -911,6 +916,10 @@ function partSheet(it, got, act) {
     <div class="row">${left ? `<button class="btn" id="s1" style="background:var(--ok)">✓ מצאתי אחד</button>` : ""}
       ${left > 1 ? `<button class="btn" id="sa">מצאתי את כל ה-${left}</button>` : ""}</div>
     ${got ? '<button class="btn2" id="sr" style="width:100%">החזר לרשימה (איפוס)</button>' : ""}
+    ${ctx.book ? `<div class="tip" style="margin-bottom:0">${it.cat === 58 || /^Sticker/i.test(it.name) ? "זה גיליון המדבקות של הסט. בחוברת רואים איזו מדבקה הולכת על איזה חלק."
+      : /print|pattern|pat\d|pr\d/i.test(it.name + " " + it.num) ? "החלק הזה מודפס, הציור הוא חלק ממנו ולא מדבקה."
+      : ctx.stickers ? "לסט יש מדבקות. אם על החלק שלך יש מדבקה, בדוק בחוברת שהיא מתאימה לסט הזה." : "לסט אין מדבקות. אם על החלק שלך יש מדבקה, כנראה הוא שייך לסט אחר."}
+      <a class="btn2" style="display:block;text-align:center;text-decoration:none;margin-top:6px" target="_blank" rel="noopener" href="${esc(ctx.book)}">📘 פתח את חוברת ההרכבה</a></div>` : ""}
     <p class="mut" style="text-align:center">הקשה על התמונה מגדילה, גרירה מזיזה</p></div>`;
   document.body.appendChild(sh);
   const img = sh.querySelector("#zi"), wrap = sh.querySelector("#zw"), rng = sh.querySelector("#zs");
