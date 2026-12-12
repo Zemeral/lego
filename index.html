@@ -18,6 +18,9 @@ body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-appl
 header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:10px}
 header h1{font-size:18px;margin:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ib{border:0;background:none;color:var(--fg);font-size:22px;width:40px;height:40px;border-radius:10px}
+.nb{border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit;font-weight:600;padding:8px 12px;border-radius:10px;white-space:nowrap}
+.tip{background:#fff8e1;color:#5d4300;border-radius:10px;padding:10px 12px;margin:10px 0;font-size:14px}
+@media (prefers-color-scheme:dark){.tip{background:#3a3000;color:#ffe9a8}}
 main{padding:12px 16px 90px}
 .btn{display:block;width:100%;border:0;border-radius:14px;padding:16px;font:inherit;font-weight:700;font-size:18px;background:var(--acc);color:#fff}
 .btn2{border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:10px;padding:10px 14px;font:inherit}
@@ -57,7 +60,7 @@ img.prev{max-width:100%;max-height:200px;display:block;margin:8px auto;border-ra
 </style>
 </head>
 <body>
-<header><button class="ib" id="back" aria-label="חזרה" hidden>→</button><h1 id="title">משלים סטים</h1><button class="ib" id="gear" aria-label="הגדרות">⚙</button></header>
+<header><button class="nb" id="back" aria-label="חזרה" hidden>→ חזרה</button><h1 id="title">משלים סטים</h1><span id="sync" class="mut" title="סנכרון"></span><button class="ib" id="home" aria-label="מסך בית" hidden>🏠</button><button class="ib" id="gear" aria-label="הגדרות">⚙</button></header>
 <main id="app"></main>
 <input type="file" id="cam" accept="image/*" capture="environment" hidden>
 <input type="file" id="cam2" accept="image/*" capture="environment" hidden>
@@ -110,12 +113,17 @@ async function shrink(file) { // phone photos are huge, send ~1024px
 
 /* ---------- navigation ---------- */
 function go(view, arg, push = true) {
-  if (push) stack.push([view, arg]);
+  if (push) { stack.push([view, arg]); try { history.pushState({ d: stack.length }, "") } catch (e) {} }
   $("#back").hidden = stack.length <= 1;
+  $("#home").hidden = view === "home";
+  document.querySelectorAll(".sheet").forEach(x => x.remove());
   window.scrollTo(0, 0);
   VIEWS[view](arg);
 }
-$("#back").onclick = () => { if (stack.length > 1) { stack.pop(); const [v, a] = stack[stack.length - 1]; go(v, a, false) } };
+function back() { if (stack.length > 1) { stack.pop(); const [v, a] = stack[stack.length - 1]; go(v, a, false) } }
+$("#back").onclick = () => history.back();          // goes through popstate, so iPhone swipe-back works the same
+window.addEventListener("popstate", () => { if (document.querySelector(".sheet")) { document.querySelector(".sheet").remove(); return } back() });
+$("#home").onclick = () => { stack = []; go("home") };
 $("#gear").onclick = () => go("settings");
 function busy(msg) { app.innerHTML = `<div class="spin">${esc(msg)}…</div>` }
 function fail(e) { app.insertAdjacentHTML("afterbegin", `<div class="err">${esc(e.message || e)}</div>`) }
@@ -157,12 +165,21 @@ const VIEWS = {
     busy("מזהה");
     try {
       const items = await brickognize(await shrink(file));
-      app.innerHTML = `<img class="prev" src="${url}" alt=""><h2>מה זה?</h2><div class="list">${items.slice(0, 6).map((it, i) =>
+      const top = items[0], unsure = !top || (top.score || 0) < .7;
+      const tip = unsure ? `<div class="tip"><b>${top ? "הזיהוי לא בטוח." : "לא זוהה."} איפה לחפש קוד או סימן מזהה:</b><br>${esc(codeTip(top && top.name, top && top.id))}
+        <div class="row"><button class="btn2" id="again">📷 צלם שוב בתקריב</button></div>
+        <div class="row"><input id="code" placeholder="הקלד את המספר שמצאת" inputmode="numeric" dir="ltr"><button class="btn2" id="codego">חפש</button></div></div>` : "";
+      app.innerHTML = `<img class="prev" src="${url}" alt="">${tip}<h2>${unsure ? "אולי אחד מאלה?" : "מה זה?"}</h2><div class="list">${items.slice(0, 6).map((it, i) =>
         `<button class="item" data-i="${i}"><img src="${esc(it.img_url)}" alt=""><div class="x"><b>${esc(it.name)}</b>
         <span class="mut">${esc(it.id)} · ${it.type === "fig" ? "דמות" : it.type === "set" ? "סט" : "חלק"} · ${Math.round((it.score || 0) * 100)}%</span></div></button>`).join("")
         || '<div class="mut">לא זוהה. נסה צילום קרוב יותר על רקע אחיד.</div>'}</div>
         <p class="mut">אם אף אחד לא נכון, חזור והקלד את המספר שמוטבע על החלק.</p>`;
       app.querySelectorAll("[data-i]").forEach(b => b.onclick = () => go("bl", items[+b.dataset.i]));
+      if (unsure) {
+        $("#again").onclick = () => $("#cam").click();
+        const cg = () => { const v = $("#code").value.trim(); if (v) go("search", v) };
+        $("#codego").onclick = cg; $("#code").onkeydown = e => { if (e.key === "Enter") cg() };
+      }
     } catch (e) { app.innerHTML = ""; fail(e) }
   },
 
@@ -189,6 +206,13 @@ const VIEWS = {
     busy("מחפש");
     try {
       const id = encodeURIComponent(q);
+      if (/^\d{6,8}$/.test(q)) { // Element ID from a LEGO booklet = exact part + color
+        const el = await rb(`/elements/${id}/`);
+        if (el && el.part) {
+          const sets = await rbAll(`/parts/${encodeURIComponent(el.part.part_num)}/colors/${el.color.id}/sets/`);
+          return go("pickset", { sets, title: `${el.part.name} · ${el.color.name}` });
+        }
+      }
       const [set, part, parts, figs, sets] = await Promise.all([
         /^\d{3,7}(-\d+)?$/.test(q) ? rb(`/sets/${q.includes("-") ? id : id + "-1"}/`) : null,
         rb(`/parts/${id}/`),
@@ -215,7 +239,7 @@ const VIEWS = {
     try {
       const cs = (await rbAll(`/parts/${encodeURIComponent(p.part_num)}/colors/`)).sort((a, b) => b.num_sets - a.num_sets);
       const rgb = await colorTable();
-      app.innerHTML = `<h2>באיזה צבע החלק שלך?</h2><div class="list">${cs.map((c, i) =>
+      app.innerHTML = `<div class="tip">${esc(codeTip(p.name, p.part_num))}</div><h2>באיזה צבע החלק שלך?</h2><div class="list">${cs.map((c, i) =>
         `<button class="item" data-i="${i}"><img src="${esc(c.part_img_url || p.part_img_url)}" alt=""><div class="x"><b><span class="sw" style="background:#${rgb[c.color_id] || "ccc"}"></span> ${esc(c.color_name)}</b>
         <span class="mut">${c.num_sets} סטים</span></div></button>`).join("")}</div>`;
       app.querySelectorAll("[data-i]").forEach(b => b.onclick = async () => {
@@ -263,7 +287,9 @@ const VIEWS = {
       const multi = view.length > 1;
       app.innerHTML = note + `<h2>${view.length === 1 ? "נמצא סט אחד:" : `מופיע ב-${view.length} סטים`}</h2>` +
         (multi ? `<div class="list" style="margin-bottom:12px">
+          <div class="tip">כדי לבודד: חפש בערימה דמות או חלק מודפס וצלם אותו, או הפוך חלק רגיל והקלד את המספר המוטבע בתחתית. גם מספר אלמנט (6-7 ספרות) מדף החלקים בחוברת לגו עובד.</div>
           <button class="btn" id="more">📷 צלם עוד חלק מאותו סט</button>
+          <div class="row"><input id="code2" placeholder="או הקלד מספר מוטבע / מספר אלמנט של חלק נוסף" inputmode="numeric" dir="ltr"><button class="btn2" id="code2go">צמצם</button></div>
           ${view.length <= 30 ? '<button class="btn2" id="ask" style="width:100%;padding:14px">❓ לא מצליח לבודד? שאל אותי "אתה רואה את החלק הזה?"</button>' : '<p class="mut">מעל 30 סטים: צלם עוד חלק או סנן לפי סדרה/שנים, ואז יופיעו שאלות.</p>'}
         </div>` : "") +
         (Object.keys(tc).length > 1 ? `<div class="mut">סדרה:</div><div class="chips">${chip("t", "", "הכול", sets.length, !th)}${Object.entries(tc).sort((a, b) => b[1] - a[1]).map(([t, n]) => chip("t", t, themes[t] || t, n, th == t)).join("")}</div>` : "") +
@@ -275,6 +301,7 @@ const VIEWS = {
       app.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { th = b.dataset.t || null; draw() });
       app.querySelectorAll("[data-y]").forEach(b => b.onclick = () => { yr = b.dataset.y || null; draw() });
       const more = $("#more"); if (more) more.onclick = () => { NARROW = view; toast("צלם חלק נוסף מאותו סט"); $("#cam").click() };
+      const c2 = $("#code2go"); if (c2) c2.onclick = () => { const v = $("#code2").value.trim(); if (v) { NARROW = view; go("search", v) } };
       const ask = $("#ask"); if (ask) ask.onclick = () => go("quiz", view);
     };
     draw();
@@ -447,9 +474,15 @@ const VIEWS = {
     setTitle("הגדרות");
     app.innerHTML = `<h2>מפתח Rebrickable</h2><div class="row"><input id="k" value="${esc(LS.get("key", ""))}" autocomplete="off" dir="ltr"><button class="btn2" id="ks">שמור</button></div>
       <p class="mut">נשמר רק בטלפון הזה.</p>
+      <h2>סנכרון בין מכשירים (משתמש אחד)</h2>
+      <p class="mut">אותו קוד סנכרון בכל טלפון = אותם סטים ואותם סימונים. אפשר להתחיל סט בטלפון אחד ולהמשיך בשני.</p>
+      <div class="row"><input id="gt" value="${esc(LS.get("ghsync", ""))}" placeholder="קוד סנכרון (ghp_...)" autocomplete="off" dir="ltr"><button class="btn2" id="gs">שמור</button></div>
+      <div class="row"><button class="btn2" id="gn">סנכרן עכשיו</button><span class="mut" id="gst">${esc(LS.get("syncMsg", ""))}</span></div>
       <h2>גיבוי</h2><div class="row"><button class="btn2" id="ex">ייצוא סימונים</button><button class="btn2" id="im">ייבוא</button></div>
       <p class="mut">ייצוא מעתיק את כל הסטים והסימונים, ואפשר להדביק במכשיר אחר.</p>`;
-    $("#ks").onclick = () => { LS.set("key", $("#k").value.trim()); go("home") };
+    $("#ks").onclick = () => { LS.set("key", $("#k").value.trim()); stack = []; go("home") };
+    $("#gs").onclick = async () => { LS.set("ghsync", $("#gt").value.trim()); $("#gst").textContent = "מסנכרן…"; await syncNow(true); $("#gst").textContent = LS.get("syncMsg", "") };
+    $("#gn").onclick = async () => { $("#gst").textContent = "מסנכרן…"; await syncNow(true); $("#gst").textContent = LS.get("syncMsg", "") };
     $("#ex").onclick = () => {
       const d = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k !== "key") d[k] = localStorage.getItem(k) }
       navigator.clipboard.writeText(JSON.stringify(d)).then(() => toast("הועתק"));
@@ -460,6 +493,91 @@ const VIEWS = {
     };
   }
 };
+
+/* ---------- sync between devices (one private GitHub gist, "lego-sync") ---------- */
+const GH = "https://api.github.com";
+const meta = () => LS.get("meta", { upd: {}, del: {} });
+function touch(num) { const m = meta(); m.upd[num] = Date.now(); delete m.del[num]; LS.set("meta", m); scheduleSync() }
+function markDeleted(num) { const m = meta(); m.del[num] = Date.now(); delete m.upd[num]; LS.set("meta", m); scheduleSync() }
+let syncT; function scheduleSync() { clearTimeout(syncT); syncT = setTimeout(() => syncNow(), 2500) }
+const setSync = s => { $("#sync").textContent = s };
+function localState() {
+  const sets = mySets(), m = meta(), out = { sets: {}, del: m.del || {} };
+  for (const n in sets) out.sets[n] = { data: sets[n], found: found(n), upd: m.upd[n] || 0 };
+  return out;
+}
+function merge(a, b) { // per set: newest edit wins, deletions win over older edits
+  const out = { sets: {}, del: { ...(a.del || {}) } };
+  for (const n in (b.del || {})) out.del[n] = Math.max(out.del[n] || 0, b.del[n]);
+  for (const n of new Set([...Object.keys(a.sets || {}), ...Object.keys(b.sets || {})])) {
+    const x = (a.sets || {})[n], y = (b.sets || {})[n], w = !x ? y : !y ? x : (y.upd > x.upd ? y : x);
+    if (out.del[n] && out.del[n] >= (w.upd || 0)) continue;
+    out.sets[n] = w;
+  }
+  return out;
+}
+function applyState(st) {
+  const old = mySets(), sets = {}, m = { upd: {}, del: st.del || {} };
+  for (const n in st.sets) { sets[n] = { ...st.sets[n].data, touched: (old[n] && old[n].touched) || st.sets[n].data.touched }; LS.set("found:" + n, st.sets[n].found || {}); m.upd[n] = st.sets[n].upd }
+  for (const n in old) if (!sets[n]) try { localStorage.removeItem("found:" + n) } catch (e) {}
+  LS.set("sets", sets); LS.set("meta", m);
+}
+async function gh(path, opt = {}) {
+  const r = await fetch(GH + path, { ...opt, headers: { Authorization: "token " + LS.get("ghsync", ""), Accept: "application/vnd.github+json", ...(opt.body ? { "Content-Type": "application/json" } : {}) } });
+  if (r.status === 401) throw new Error("קוד הסנכרון לא תקין");
+  if (!r.ok) throw new Error("GitHub " + r.status);
+  return r.json();
+}
+let syncP = null, again = false;
+function syncNow(manual) { // one sync at a time, a change during a sync triggers one more pass
+  if (!LS.get("ghsync", "")) return Promise.resolve();
+  if (syncP) { again = true; return syncP }
+  syncP = doSync(manual).finally(() => { syncP = null; if (again) { again = false; return syncNow(manual) } });
+  return syncP;
+}
+async function doSync(manual) {
+  if (navigator.onLine === false) { setSync("📴"); return }
+  setSync("⟳");
+  try {
+    let id = LS.get("gistId", "");
+    if (!id) { const g = (await gh("/gists?per_page=100")).filter(x => x.description === "lego-sync").pop(); id = g ? g.id : "" }
+    if (!id && !Object.keys(mySets()).length) { setSync("☁"); return }   // nothing to store yet: don't create an empty gist
+    let remote = { sets: {}, del: {} };
+    if (id) {
+      const f = (await gh("/gists/" + id)).files["lego.json"];
+      if (f) { const txt = f.truncated ? await (await fetch(f.raw_url)).text() : f.content; try { remote = JSON.parse(txt) } catch (e) {} }
+    }
+    const before = JSON.stringify(localState());
+    const merged = merge(localState(), remote), body = JSON.stringify(merged);
+    if (!id || body !== JSON.stringify(remote)) {
+      const g = await gh(id ? "/gists/" + id : "/gists", { method: id ? "PATCH" : "POST",
+        body: JSON.stringify({ description: "lego-sync", files: { "lego.json": { content: body } }, ...(id ? {} : { public: false }) }) });
+      id = g.id;
+    }
+    LS.set("gistId", id);
+    applyState(merged);
+    LS.set("syncMsg", "סונכרן " + new Date().toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" }));
+    setSync("☁");
+    if (JSON.stringify(localState()) !== before) refreshView();
+  } catch (e) { LS.set("syncMsg", "שגיאת סנכרון: " + e.message); setSync("⚠"); if (manual) toast(e.message) }
+}
+function refreshView() {
+  const top = stack[stack.length - 1]; if (!top || document.querySelector(".sheet")) return;
+  if (top[0] === "home" || top[0] === "set") { const y = window.scrollY; go(top[0], top[1], false); window.scrollTo(0, y) }
+}
+
+/* ---------- where to look for a code / distinguishing mark ---------- */
+function codeTip(name, num) {
+  const n = name || "", printed = /pr\d|print|pattern/i.test((num || "") + " " + n);
+  let t;
+  if (/hair|helmet|headgear|hat\b|cap\b/i.test(n)) t = "הסתכל בתוך הכובע או השיער: לפעמים מוטבע שם מספר קטן. צלם אותו בתקריב או הקלד אותו.";
+  else if (/minifig head|^head\b/i.test(n)) t = "על ראש אין מספר מזהה. סובב אותו: לרבים יש פרצוף שני מאחור. צלם את שני הצדדים בתקריב, ההדפס הוא שמבדיל בין דמויות.";
+  else if (/torso/i.test(n)) t = "על הגוף אין מספר. צלם בתקריב את החזית ואת הגב: ההדפס בגב מבדיל בין דמויות דומות.";
+  else if (/legs|hips/i.test(n)) t = "צלם בתקריב את חזית הרגליים והמותן: הדפס או צבע שונה במותן מבדילים בין דמויות.";
+  else if (/^fig-|minifig/i.test((num || "") + " " + n)) t = "צלם את הדמות בתקריב מלפנים ומאחור. ההדפס בגב ובמותן מבדיל בין גרסאות.";
+  else t = "הפוך את החלק: בתחתית (בין הצינורות) או בצד מוטבע מספר קטן של 4-6 ספרות, למשל 3001. צלם אותו בתקריב באור צד, או הקלד אותו.";
+  return t + (printed ? " זה חלק מודפס, הרמז הכי חזק לסט: צלם את ההדפס מקרוב באור טוב." : "");
+}
 
 let NARROW = null; // candidate sets waiting for a second photo
 let PREMARK = null; // {set, keys}: parts seen in a pile scan, marked found when the set opens
@@ -563,7 +681,7 @@ async function loadSet(num) {
     parts: Object.values(map).sort((a, b) => a.color.localeCompare(b.color) || a.cat - b.cat || a.name.localeCompare(b.name)),
     figs: figs.map(f => ({ k: "fig:" + f.set_num, qty: f.quantity, img: f.set_img_url, name: f.set_name, num: f.set_num, color: "דמויות", rgb: "ffcc00" })),
     touched: Date.now() };
-  const all = mySets(); all[info.set_num] = s; LS.set("sets", all);
+  const all = mySets(); all[info.set_num] = s; LS.set("sets", all); touch(info.set_num);
   // pre-cache every image now (service worker stores them) so the set works offline at the Lego table
   const urls = [s.img, ...s.parts.map(p => p.img), ...s.figs.map(p => p.img)].filter(Boolean);
   (async () => { for (let i = 0; i < urls.length; i += 8)
@@ -576,7 +694,7 @@ function renderSet(num, s) {
   const all = mySets(); if (all[num]) { all[num].touched = Date.now(); LS.set("sets", all) }
   const items = [...s.figs, ...s.parts];
   let f = found(num), filter = null, showDone = false;
-  const save = () => LS.set("found:" + num, f);
+  const save = () => { LS.set("found:" + num, f); touch(num) };
   if (PREMARK && PREMARK.set === num) { // parts seen in the pile scan count as found (at least 1)
     let n = 0;
     for (const k of PREMARK.keys) { const it = items.find(x => x.k === k); if (it && !(f[k] > 0)) { f[k] = 1; n++ } }
@@ -608,7 +726,8 @@ function renderSet(num, s) {
       <div class="chips"><button class="chip ${filter ? "" : "on"}" data-c="">הכול</button>${chips}</div>
       ${sections || '<div class="spin">🎉 הסט הושלם!</div>'}
       <details ${showDone ? "open" : ""}><summary>נמצאו (${doneList.length}), לחיצה מחזירה לרשימה</summary><div class="grid">${doneList.map(card).join("")}</div></details>
-      <div class="row" style="margin-top:24px"><button class="btn2" id="miss">העתק רשימת חסרים</button><button class="btn2" id="del">הסר סט</button></div>`;
+      <div class="row" style="margin-top:24px"><button class="btn2" id="miss">העתק רשימת חסרים</button><button class="btn2" id="del">הסר סט</button></div>
+      <a class="btn2" style="display:block;text-align:center;text-decoration:none" target="_blank" rel="noopener" href="https://www.lego.com/he-il/service/building-instructions/${esc(num.replace(/-1$/, ""))}">📘 חוברת הוראות רשמית (lego.com)</a>`;
     app.querySelectorAll(".chip").forEach(b => b.onclick = () => { filter = b.dataset.c || null; draw() });
     const setFound = (it, n, msg) => {
       const prev = f[it.k] || 0; f[it.k] = Math.max(0, Math.min(n, it.qty)); showDone = n === 0 && prev >= it.qty;
@@ -629,7 +748,7 @@ function renderSet(num, s) {
     };
     $("#del").onclick = () => {
       if (!confirm("להסיר את הסט ואת כל הסימונים שלו?")) return;
-      const a = mySets(); delete a[num]; LS.set("sets", a); try { localStorage.removeItem("found:" + num) } catch (e) {}
+      const a = mySets(); delete a[num]; LS.set("sets", a); try { localStorage.removeItem("found:" + num) } catch (e) {} markDeleted(num);
       stack = [["home"]]; go("home", null, false);
     };
   };
@@ -678,6 +797,9 @@ $("#cam2").onchange = e => { const f = e.target.files[0]; e.target.value = ""; i
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 go("home");
 if (!LS.get("key", "")) go("settings");
+syncNow();
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncNow() });
+window.addEventListener("online", () => syncNow());
 </script>
 </body>
 </html>
