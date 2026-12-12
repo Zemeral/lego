@@ -261,7 +261,7 @@ const VIEWS = {
       app.innerHTML = note + `<h2>${view.length === 1 ? "נמצא סט אחד:" : `מופיע ב-${view.length} סטים`}</h2>` +
         (multi ? `<div class="list" style="margin-bottom:12px">
           <button class="btn" id="more">📷 צלם עוד חלק מאותו סט</button>
-          ${view.length <= 15 ? '<button class="btn2" id="ask" style="width:100%;padding:14px">❓ שאל אותי שאלות עד שנגיע לסט אחד</button>' : '<p class="mut">מעל 15 סטים: צלם עוד חלק או סנן, ואז אפשר לעבור לשאלות.</p>'}
+          ${view.length <= 30 ? '<button class="btn2" id="ask" style="width:100%;padding:14px">❓ לא מצליח לבודד? שאל אותי "אתה רואה את החלק הזה?"</button>' : '<p class="mut">מעל 30 סטים: צלם עוד חלק או סנן לפי סדרה/שנים, ואז יופיעו שאלות.</p>'}
         </div>` : "") +
         (Object.keys(tc).length > 1 ? `<div class="mut">סדרה:</div><div class="chips">${chip("t", "", "הכול", sets.length, !th)}${Object.entries(tc).sort((a, b) => b[1] - a[1]).map(([t, n]) => chip("t", t, themes[t] || t, n, th == t)).join("")}</div>` : "") +
         (Object.keys(yc).length > 1 ? `<div class="mut">שנים:</div><div class="chips">${chip("y", "", "הכול", sets.length, !yr)}${Object.entries(yc).sort((a, b) => b[0] - a[0]).map(([y, n]) => chip("y", y, `${y}-${+y + 4}`, n, yr == y)).join("")}</div>` : "") +
@@ -291,8 +291,32 @@ const VIEWS = {
       }
     } catch (e) { app.innerHTML = ""; return fail(e) }
     let left = cands.slice(); const asked = new Set();
+    const pickList = msg => {
+      app.innerHTML = `<h2>${msg}</h2><div class="list">${cands.map((s, i) => `<button class="item" data-i="${i}"><img src="${esc(s.set_img_url)}" alt=""><div class="x"><b>${esc(s.name)}</b><span class="mut">${esc(s.set_num)} · ${s.year}</span></div></button>`).join("")}</div>`;
+      app.querySelectorAll("[data-i]").forEach(b => b.onclick = () => go("set", cands[+b.dataset.i].set_num));
+    };
+    const verify = () => { // one confirming question on an easy-to-spot part of the remaining set
+      const s = left[0], others = cands.filter(c => c.set_num !== s.set_num);
+      let best = null, score = -1;
+      for (const k in inv[s.set_num]) {
+        const info = inv[s.set_num][k];
+        if (asked.has(k) || /^Sticker/i.test(info.name)) continue;
+        const sc = easyToSpot(info) + (others.every(o => !inv[o.set_num][k]) ? .5 : 0);
+        if (sc > score) { score = sc; best = k }
+      }
+      if (!best) { toast("נמצא הסט!"); return go("set", s.set_num) }
+      const info = inv[s.set_num][best];
+      app.innerHTML = `<h2>כנראה ${esc(s.name)} (${esc(s.set_num)})</h2><img class="prev" src="${esc(s.set_img_url)}" alt="">
+        <h2>לאימות: אתה רואה גם ${info.fig ? "את הדמות הזו" : "את החלק הזה"}?</h2>
+        <div class="card" style="max-width:260px;margin:0 auto"><img src="${esc(info.img)}" alt=""><div class="t" style="font-size:14px;max-height:none">${esc(info.name)}</div><div class="s">${esc(info.num)} · ${esc(info.color)}</div></div>
+        <div class="row" style="margin-top:16px"><button class="btn" id="yes" style="background:var(--ok)">כן, אומת</button><button class="btn" id="no">לא</button></div>
+        <button class="btn2" id="skip" style="width:100%">דלג, פתח את הסט</button>`;
+      $("#yes").onclick = () => { toast("הסט אומת!"); go("set", s.set_num) };
+      $("#skip").onclick = () => go("set", s.set_num);
+      $("#no").onclick = () => pickList("ייתכן שזה לא הסט, או שהחלק עוד לא נמצא. בחר ידנית:");
+    };
     const next = () => {
-      if (left.length === 1) { toast("נמצא הסט!"); return go("set", left[0].set_num) }
+      if (left.length === 1) return verify();
       if (!left.length) { app.innerHTML = '<div class="spin">אף סט לא מתאים לתשובות. חזור ונסה שוב.</div>'; return }
       const cnt = {};
       for (const s of left) for (const k in inv[s.set_num]) if (!asked.has(k)) cnt[k] = (cnt[k] || 0) + 1;
@@ -300,7 +324,9 @@ const VIEWS = {
       for (const k in cnt) {
         if (cnt[k] === left.length) continue;           // in all sets: useless
         const info = Object.values(inv).find(x => x[k])[k];
-        const sc = Math.min(cnt[k], left.length - cnt[k]) + (info.fig ? .6 : 0) + (info.img ? .2 : 0);  // even split, prefer minifigs
+        if (/^Sticker/i.test(info.name)) continue;      // stickers are not findable in a pile
+        const split = Math.min(cnt[k], left.length - cnt[k]) / Math.max(1, Math.floor(left.length / 2));
+        const sc = split + .9 * easyToSpot(info) + (info.img ? .1 : 0);
         if (sc > score) { score = sc; best = k }
       }
       if (!best) { // no distinguishing part left
@@ -309,7 +335,8 @@ const VIEWS = {
         return;
       }
       const info = Object.values(inv).find(x => x[best])[best];
-      app.innerHTML = `<p class="mut">נשארו ${left.length} סטים אפשריים</p><h2>יש לך את ${info.fig ? "הדמות" : "החלק"} הזה?</h2>
+      app.innerHTML = `<p class="mut">נשארו ${left.length} סטים אפשריים</p><h2>אתה רואה ${info.fig ? "את הדמות הזו" : "את החלק הזה"} בערימה?</h2>
+        <p class="mut">${info.fig ? "דמות" : "חלק"} שמופיע רק בחלק מהסטים האפשריים, ולכן התשובה תצמצם אותם.</p>
         <div class="card" style="max-width:260px;margin:0 auto"><img src="${esc(info.img)}" alt=""><div class="t" style="font-size:14px;max-height:none">${esc(info.name)}</div><div class="s">${esc(info.num)} · ${esc(info.color)}</div></div>
         <div class="row" style="margin-top:16px"><button class="btn" id="yes" style="background:var(--ok)">כן, יש לי</button><button class="btn" id="no">לא</button></div>
         <button class="btn2" id="skip" style="width:100%">לא בטוח, שאלה אחרת</button>
@@ -349,6 +376,15 @@ const VIEWS = {
 };
 
 let NARROW = null; // candidate sets waiting for a second photo
+// 0..1: how easy a part is to spot in a pile (minifigs, big, printed, distinctive shapes)
+function easyToSpot(p) {
+  if (p.fig) return 1;
+  const n = p.name || ""; let s = 0;
+  const m = n.match(/(\d+)\s*x\s*(\d+)/); if (m) { const a = +m[1] * +m[2]; s += a >= 32 ? .6 : a >= 16 ? .45 : a >= 8 ? .25 : 0 }
+  if (/pr\d|print/i.test((p.num || "") + n)) s += .4;
+  if (/wing|windscreen|canopy|hull|boat|panel|cockpit|engine|wheel|tyre|tire|door|window|roof|baseplate|minifig|animal|creature|weapon|sword|cape|hair|helmet|head|torso|horse|dragon|arch|cone|dish|slope curved|large figure/i.test(n)) s += .35;
+  return Math.min(1, s);
+}
 async function themeTable() {
   let t = LS.get("themes", null);
   if (!t) { t = {}; for (const x of await rbAll("/themes/")) t[x.id] = x.name; LS.set("themes", t) }
