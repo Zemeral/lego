@@ -384,12 +384,15 @@ const VIEWS = {
         const it = (await brickognize(crop.file))[0];
         if (!it || (it.score || 0) < .35) { found.push({ i, crop: crop.url, fail: true }); continue }
         const r = { i, crop: crop.url, bl: it, rgb: b.rgb, on: true, sets: [] };
-        if (it.type === "fig") {
-          const nm = it.name.split(/ - |,|\(/)[0].trim();
-          const f = await rb(`/minifigs/?search=${encodeURIComponent(nm)}&page_size=5`);
-          const fig = f && f.results[0];
+        if (it.type === "set") {
+          r.name = "קופסה/סט: " + it.name; r.sets = [it.id.includes("-") ? it.id : it.id + "-1"]; r.keys = [];
+        } else if (it.type === "fig") {
+          const fig = await figLookup(it.name);
           if (fig) { r.name = fig.name; r.key = "fig:" + fig.set_num; r.sets = (await rbAll(`/minifigs/${encodeURIComponent(fig.set_num)}/sets/`)).map(s => s.set_num); r.img = fig.set_img_url }
         } else if (it.type === "part") {
+          if (/^Sticker/i.test(it.name)) { const m = it.name.match(/Set (\d+(-\d+)?)/); if (m) { r.name = it.name; r.sets = [m[1].includes("-") ? m[1] : m[1] + "-1"]; r.keys = [] } }
+        }
+        if (it.type === "part" && !r.name) {
           const pr = await rb(`/parts/?bricklink_id=${encodeURIComponent(it.id)}`);
           const p = pr && pr.results[0] || await rb(`/parts/${encodeURIComponent(it.id)}/`);
           if (p) {
@@ -422,7 +425,7 @@ const VIEWS = {
         : '<div class="mut">אין סט שמשותף ל-2 חלקים או יותר. נסה ערימה עם חלקים מיוחדים יותר, או צלם חלק בודד.</div>'}
         <h2>החלקים שזוהו (הקשה מוציאה זיהוי שגוי)</h2><div class="grid">${found.map((r, i) => r.fail
           ? `<div class="card done"><img src="${esc(r.crop)}" alt=""><div class="t">לא זוהה</div></div>`
-          : `<div class="card ${r.on ? "" : "done"}" data-r="${i}"><img src="${esc(r.crop)}" alt=""><div class="t">${esc(r.name)}</div><div class="s">${esc(r.colorName || "דמות")} · ${r.sets.length} סטים</div></div>`).join("")}</div>`;
+          : `<div class="card ${r.on ? "" : "done"}" data-r="${i}"><img src="${esc(r.crop)}" alt=""><div class="t">${esc(r.name)}</div><div class="s">${esc(r.colorName || (r.key && r.key.startsWith("fig:") ? "דמות" : "מדבקה/קופסה"))} · ${r.sets.length} סטים</div></div>`).join("")}</div>`;
       app.querySelectorAll("[data-r]").forEach(c => c.onclick = () => { const r = found[+c.dataset.r]; r.on = !r.on; render() });
       app.querySelectorAll("[data-s]").forEach(b => b.onclick = () => {
         const s = b.dataset.s; PREMARK = { set: s, keys: tally[s].flatMap(r => r.keys || [r.key]) }; go("set", s);
@@ -500,6 +503,18 @@ function segment(bmp) {
     boxes.push({ x: x0 / w, y: y0 / h, w: (x1 - x0 + 1) / w, h: (y1 - y0 + 1) / h, n, rgb: hex });
   }
   return boxes.sort((a, b) => b.n - a.n).slice(0, 24).sort((a, b) => a.y - b.y || a.x - b.x);
+}
+
+// BrickLink fig name -> best Rebrickable minifig (by shared words)
+async function figLookup(blName) {
+  const words = s => new Set(s.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(w => w.length > 2));
+  const want = words(blName), base = blName.split(/ - |,|\(/)[0].trim();
+  let res = await rb(`/minifigs/?search=${encodeURIComponent(base)}&page_size=200`);
+  if (!res || !res.count) res = await rb(`/minifigs/?search=${encodeURIComponent(base.split(" ").slice(0, 2).join(" "))}&page_size=200`);
+  if (!res || !res.count) return null;
+  let best = null, sc = -1;
+  for (const f of res.results) { const w = words(f.name); let s = 0; for (const x of want) if (w.has(x)) s++; s -= .05 * Math.abs(w.size - want.size); if (s > sc) { sc = s; best = f } }
+  return best;
 }
 
 async function cropBox(bmp, b) {
